@@ -126,6 +126,18 @@ CREATE TABLE IF NOT EXISTS music_tracks (
   error TEXT NOT NULL DEFAULT '',
   UNIQUE (set_name, file)
 );
+-- What the file picked for each episode or movie turned out to be: its real length, and, when one file holds
+-- several episodes ("S07E25E26"), which ones. The guide plans with these instead of Cinemeta's rough runtimes.
+CREATE TABLE IF NOT EXISTS file_lengths (
+  video_id TEXT NOT NULL,
+  resolution INTEGER NOT NULL,
+  meta_id TEXT NOT NULL,
+  seconds REAL NOT NULL,
+  covers TEXT,                     -- JSON array of the video ids the file holds, in airing order; null for one episode
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (video_id, resolution)
+);
+CREATE INDEX IF NOT EXISTS file_lengths_meta ON file_lengths(meta_id);
 -- Where each running channel is, so a restart carries on with the same stream instead of picking again.
 CREATE TABLE IF NOT EXISTS playout_state (
   channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,

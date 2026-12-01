@@ -9,6 +9,8 @@ import { subtitlePlan, isEnglish } from './subtitles.js';
 import { extendItem, replaceItem, retimeFrom, markUnplayable, isUnplayable, maxItemLength, itemLabel, contentMinutes } from './scheduler.js';
 import { breakAllowance } from './commercials.js';
 import { lastAiredBefore, noRepeatDays } from './history.js';
+import { getMeta, playableEpisodes } from './metadata.js';
+import { fileNameOf, coveredEpisodes, recordFile, fileFact } from './lengths.js';
 
 const READY_MS = 2 * 3600 * 1000; // debrid links stay valid for hours; re-check after this
 const RETRY_MS = 5 * 60 * 1000; // after finding nothing playable, wait before asking the addons again
@@ -109,33 +111,94 @@ export function preparedFor(item, channel) {
   return fresh(hit) && !hit.failed ? hit : null;
 }
 
+/** The episodes a release's file holds when it is several in one, from its file name; null for one episode. */
+async function heldEpisodes(item, cand) {
+  const name = item.type === 'series' && fileNameOf(cand);
+  if (!name) return null;
+  try {
+    return coveredEpisodes(item, name, playableEpisodes(await getMeta(item.type, item.meta_id), { includeSpecials: true }));
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The guide uses the title's typical runtime. When the picked file is clearly longer (extended cuts such as
- * The Office "Superfan" episodes), give the item its real length so it isn't cut off, and push the rest of
- * the guide back. Only for items that haven't started yet.
+ * Fit the guide to the file picked for an item, and remember the file for planning later.
+ * - Its real length, to the second, is learned for the episode, so it is planned that way next time.
+ * - A longer file (extended cuts such as The Office "Superfan" episodes) gets room instead of being cut off,
+ *   and the rest of the guide moves back; a shorter one brings the rest forward. Only items that haven't
+ *   started yet, except that on air a longer file still gets room.
+ * - A file holding several episodes ("S07E25E26 Endgame") is recorded as all of them: the guide gives it the
+ *   time and drops the episodes it already holds from what follows. A later episode whose file starts with an
+ *   earlier one isn't played under its own name; that slot is planned again.
  */
-export async function fitGuideToFile(item, channel, info, { onAir = false } = {}) {
+export async function fitGuideToFile(item, channel, prep, { onAir = false } = {}) {
+  const info = prep?.info || {};
   if (!info.duration || (!onAir && item.start <= Date.now())) return;
   const scheduled = item.end - item.start;
   // The file plus the commercial break that follows it, to the second: the guide shows what will really air.
   const actual = Math.ceil(info.duration + breakAllowance(channel)) * 1000;
-  if (Math.abs(actual - scheduled) < FIT_TOLERANCE_MS) return;
-  // On air, only make room for a longer file; a shorter one is caught when the next program starts.
-  if (onAir && actual < scheduled) return;
-  if (actual > scheduled && actual > await maxItemLength(item, channel)) {
+  const held = await heldEpisodes(item, prep.cand);
+  const before = fileFact(item.video_id, channel.resolution);
+  const regrouped = JSON.stringify(before?.covers ?? null) !== JSON.stringify(held);
+  if (actual > scheduled && actual > await maxItemLength(item, channel, held?.length || 1)) {
     log.info(`channel ${channel.number}: ${itemLabel(item)} reports ${Math.round(actual / 60000)} min, far past its usual runtime; ` +
       'keeping its guide slot');
     return;
   }
-  if (actual < scheduled / 2) return; // a length header that can't be right; don't cut the program off
-  const newEnd = item.start + actual;
-  const next = store.epgAfter(channel.id, item.start);
-  let moved = next && next.start === item.end ? await retimeFrom(channel.id, next.id, newEnd) : false;
-  // Longer, and the shift would run into a time slot (or nothing follows yet): replan after it instead.
-  if (moved !== true && actual > scheduled && !onAir) moved = await extendItem(channel.id, item.id, newEnd);
-  if (moved === true) {
-    log.info(`channel ${channel.number}: ${itemLabel(item)} runs ${(actual / 60000).toFixed(1)} min, ` +
-      `${actual > scheduled ? 'lengthened' : 'shortened'} its guide slot from ${(scheduled / 60000).toFixed(1)} min`);
+  // A length header that can't be right; don't cut the program off. (A file that stopped being several
+  // episodes in one is expected to be much shorter than the slot planned for them.)
+  if (actual < scheduled / 2 && !regrouped) return;
+  recordFile({ videoId: item.video_id, metaId: item.meta_id, resolution: channel.resolution, seconds: info.duration, covers: held });
+  if (held) {
+    log.info(`channel ${channel.number}: ${itemLabel(item)} is one file of ${held.length} episodes ` +
+      `(${(info.duration / 60).toFixed(0)} min, ${fileNameOf(prep.cand)})`);
+  }
+
+  if (held && held[0] !== item.video_id && !onAir) {
+    // Part 2 whose file opens with part 1: plan this slot again. The planner now airs the whole file as part 1
+    // (wherever that fits) and never part 2 on its own.
+    await replaceItem(channel.id, item.id);
+    const swapped = store.get('SELECT * FROM epg WHERE channel_id = ? AND start = ?', channel.id, item.start);
+    log.info(`channel ${channel.number}: ${itemLabel(item)} is the second half of a combined file; ` +
+      (swapped ? `scheduled ${itemLabel(swapped)} instead` : 'nothing to put in its place'));
+    return;
+  }
+  if (regrouped) {
+    const title = await episodeTitles(item, held);
+    if (title != null) store.run('UPDATE epg SET episode_title = ? WHERE id = ?', title, item.id);
+  }
+
+  let replanned = false;
+  // On air, only make room for a longer file; a shorter one is caught when the next program starts.
+  if (Math.abs(actual - scheduled) >= FIT_TOLERANCE_MS && !(onAir && actual < scheduled)) {
+    const newEnd = item.start + actual;
+    const next = store.epgAfter(channel.id, item.start);
+    let moved = next && next.start === item.end ? await retimeFrom(channel.id, next.id, newEnd) : false;
+    // Longer, and the shift would run into a time slot (or nothing follows yet): replan after it instead.
+    if (moved !== true && actual > scheduled && !onAir) replanned = moved = await extendItem(channel.id, item.id, newEnd);
+    if (moved === true) {
+      log.info(`channel ${channel.number}: ${itemLabel(item)} runs ${(actual / 60000).toFixed(1)} min, ` +
+        `${actual > scheduled ? 'lengthened' : 'shortened'} its guide slot from ${(scheduled / 60000).toFixed(1)} min`);
+    }
+  }
+  // What it holds changed: plan what follows again, so the episodes it now holds don't air again after it, or
+  // the ones it no longer holds get their turn. (Extending already replanned everything after it.)
+  if (regrouped && replanned !== true) {
+    const next = store.epgAfter(channel.id, item.start);
+    if (next && next.start > Date.now()) await replaceItem(channel.id, next.id);
+  }
+}
+
+/** The guide's episode title for an item whose file holds `held` (or just its own episode when null). */
+async function episodeTitles(item, held) {
+  try {
+    const eps = playableEpisodes(await getMeta(item.type, item.meta_id), { includeSpecials: true });
+    const ids = held || [item.video_id];
+    const titles = eps.filter((e) => ids.includes(e.id)).map((e) => e.title);
+    return titles.length ? titles.join(' / ') : null;
+  } catch {
+    return null;
   }
 }
 
@@ -252,7 +315,7 @@ async function tick() {
           }
           log.info(`prefetch: channel ${channel.number}: ${itemLabel(item)} ready in ${((Date.now() - t0) / 1000).toFixed(1)}s ` +
             `(${prep.info.video?.height || '?'}p, ${prep.info.duration ? Math.round(prep.info.duration / 60) + ' min' : 'unknown length'})`);
-          await fitGuideToFile(item, channel, prep.info);
+          await fitGuideToFile(item, channel, prep);
           break;
         }
       }

@@ -5,6 +5,7 @@ import { getMeta, playableEpisodes, expandWildcard, episodeRuntime } from './met
 import { lastShown, noRepeatDays, KEEP_DAYS } from './history.js';
 import { breakAllowance } from './commercials.js';
 import { utilityOf, utilityRows } from './utilities.js';
+import { fileFacts, fileFact, typicalSeconds } from './lengths.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -52,6 +53,9 @@ async function loadLibrary(titles, channel) {
         entry.episodes = playableEpisodes(meta, { includeSpecials: !!channel.options?.includeSpecials });
         if (!entry.episodes.length) return;
       }
+      // Real lengths of the files played before, and the show's usual length from them (see lengths.js).
+      entry.files = fileFacts(t.id, channel.resolution);
+      if (t.type === 'series') entry.typical = typicalSeconds(entry.files);
       lib.set(t.id, entry);
     } catch (e) {
       log.warn(`metadata for ${t.type} ${t.id} unavailable: ${e.message}`);
@@ -189,9 +193,37 @@ class Planner {
     return this.rows[this.rows.length - 1] || this.prevSaved;
   }
 
-  /** Guide time for a title: its runtime plus room for the commercial break after it, rounded up. */
-  durationOf(entry) {
+  /**
+   * Guide time for an episode or movie, plus room for the commercial break after it. The real length of its
+   * file when it has been played before, else the show's usual length from the files played so far; both to
+   * the second, exactly as fitGuideToFile sizes a slot, so the guide doesn't move when it airs. Otherwise
+   * Cinemeta's runtime, rounded up to the channel's step.
+   */
+  durationOf(entry, video = null) {
+    const seconds = entry.files?.get(video ? video.id : entry.id)?.seconds ?? entry.typical;
+    if (seconds) return Math.ceil(seconds + breakAllowance(this.channel)) * 1000;
     return roundUp(entry.runtime + breakAllowance(this.channel) / 60, this.channel.round_minutes) * MIN;
+  }
+
+  /**
+   * The episodes this episode's file holds when it is several in one ("S07E25E26"), in airing order; null
+   * for a file of one episode.
+   */
+  groupOf(entry, videoId) {
+    const covers = entry.files?.get(videoId)?.covers;
+    if (!covers || !entry.episodes) return null;
+    const eps = entry.episodes.filter((e) => covers.includes(e.id));
+    return eps.length > 1 && eps.some((e) => e.id === videoId) ? eps : null;
+  }
+
+  /**
+   * Held in an earlier episode's file, and that episode's file is known to hold it: it airs within that one
+   * and never on its own (Endgame (2) is the second half of the "Endgame (1)" file).
+   */
+  coveredLater(entry, videoId) {
+    const group = this.groupOf(entry, videoId);
+    if (!group || group[0].id === videoId) return false;
+    return !!this.groupOf(entry, group[0].id)?.some((e) => e.id === videoId);
   }
 
   /**
@@ -203,7 +235,7 @@ class Planner {
     const eps = entry.episodes;
     // With parts kept together, part 2 onwards only airs straight after the part before it (see continuation).
     const later = this.channel.options?.keepPartsTogether ? partLinks(eps).later : null;
-    const skip = (id) => this.blocked(id) || !!later?.has(id);
+    const skip = (id) => this.blocked(id) || !!later?.has(id) || this.coveredLater(entry, id);
     let ok;
     if (order === 'random') {
       ok = eps.filter((e) => !skip(e.id));
@@ -229,7 +261,7 @@ class Planner {
   candidate(entry, order, at) {
     if (entry.type === 'series') {
       const next = this.nextEpisode(entry, order, at);
-      return next ? { entry, video: next.ep, duration: this.durationOf(entry), repeat: next.repeat, lastShown: this.shown.get(next.ep.id) ?? 0 } : null;
+      return next ? { entry, video: next.ep, duration: this.durationOf(entry, next.ep), repeat: next.repeat, lastShown: this.shown.get(next.ep.id) ?? 0 } : null;
     }
     if (this.blocked(entry.id)) return null;
     return { entry, video: null, duration: this.durationOf(entry), repeat: this.isRepeat(entry.id, at), lastShown: this.shown.get(entry.id) ?? 0 };
@@ -245,9 +277,12 @@ class Planner {
     const prev = this.previousRow();
     if (!prev || prev.type !== 'series' || prev.truncated) return null;
     const entry = entries.find((e) => e.id === prev.meta_id);
-    const ep = entry?.episodes && partLinks(entry.episodes).next.get(prev.video_id);
-    if (!ep || this.blocked(ep.id)) return null;
-    return { entry, video: ep, duration: this.durationOf(entry), repeat: false, lastShown: this.shown.get(ep.id) ?? 0 };
+    if (!entry?.episodes) return null;
+    // A file holding several parts carries on from the last one it holds.
+    const group = this.groupOf(entry, prev.video_id);
+    const ep = partLinks(entry.episodes).next.get(group ? group[group.length - 1].id : prev.video_id);
+    if (!ep || this.blocked(ep.id) || this.coveredLater(entry, ep.id)) return null;
+    return { entry, video: ep, duration: this.durationOf(entry, ep), repeat: false, lastShown: this.shown.get(ep.id) ?? 0 };
   }
 
   /** Choose from several titles to start at `at`. mode: shuffle | sequential | random */
@@ -301,15 +336,17 @@ class Planner {
       this.cursors[k] = v;
     };
     const truncated = end - start < cand.duration - MIN;
-    if (poolKey) set(poolKey, cand.entry.id);
-    // A cut-off episode airs again next time instead of being skipped.
-    if (cand.video && !truncated) set(`ep:${cand.entry.id}`, cand.video.id);
     const { entry, video } = cand;
+    // One file holding several episodes airs as all of them: the order carries on after the last.
+    const group = video ? this.groupOf(entry, video.id) : null;
+    if (poolKey) set(poolKey, entry.id);
+    // A cut-off episode airs again next time instead of being skipped.
+    if (video && !truncated) set(`ep:${entry.id}`, group ? group[group.length - 1].id : video.id);
     const row = {
       start, end, type: entry.type, meta_id: entry.id,
       video_id: video ? video.id : entry.id,
       title: entry.name,
-      episode_title: video ? video.title : '',
+      episode_title: group ? group.map((e) => e.title).join(' / ') : video ? video.title : '',
       season: video ? video.season : null,
       episode: video ? video.episode : null,
       poster: entry.poster || '',
@@ -319,7 +356,7 @@ class Planner {
     };
     this.rows.push(row);
     this.recent.unshift(entry.id);
-    if (!truncated) this.shown.set(row.video_id, start);
+    if (!truncated) for (const id of group ? group.map((e) => e.id) : [row.video_id]) this.shown.set(id, start);
     return row;
   }
 
@@ -594,15 +631,18 @@ export function startScheduler() {
  * for double-length premieres and finales (The Bad Batch's 71-minute first episode in a "25 min" show) and
  * extended cuts, while still catching what isn't one episode: whole-season files and broken length headers.
  * Measured from the runtime rather than the current slot, so repeated checks can't keep stretching it.
+ * A file known to hold several episodes (Battlestar Galactica's 152-minute "S04E19E20 Daybreak") gets that
+ * many runtimes; pass `parts` to judge a file before it is recorded.
  */
-export async function maxItemLength(item, channel) {
+export async function maxItemLength(item, channel, parts = null) {
   let runtime = null;
   try {
     runtime = episodeRuntime(await getMeta(item.type, item.meta_id));
   } catch {
     return Infinity; // can't tell what's normal right now, so don't judge
   }
-  runtime = runtime || DEFAULT_RUNTIME[item.type] || 30;
+  parts ??= (item.video_id && fileFact(item.video_id, channel.resolution)?.covers?.length) || 1;
+  runtime = (runtime || DEFAULT_RUNTIME[item.type] || 30) * parts;
   const step = Math.max(1, channel.round_minutes || 1);
   return roundUp(Math.max(runtime * 3, runtime + 90) + breakAllowance(channel) / 60, step) * MIN;
 }

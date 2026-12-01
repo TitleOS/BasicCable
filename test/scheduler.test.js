@@ -358,13 +358,13 @@ test('a double-length episode already on air gets its full length instead of bei
   await buildChannel(ch.id, { now: start });
   const [onAir, next] = store.epgRange(ch.id, start, Infinity);
   assert.equal(onAir.end - onAir.start, 25 * 60e3);
-  await fitGuideToFile(onAir, store.getChannel(ch.id), { duration: 71 * 60 }, { onAir: true });
+  await fitGuideToFile(onAir, store.getChannel(ch.id), { info: { duration: 71 * 60 } }, { onAir: true });
   const [a, b] = store.epgRange(ch.id, start, Infinity);
   assert.equal(a.end - a.start, 71 * 60e3, 'the whole 71 minutes');
   assert.equal(b.video_id, next.video_id, 'the same program follows, just later');
   assert.equal(b.start, a.end);
   // On air, a shorter file is left for the next program's start to correct.
-  await fitGuideToFile(a, store.getChannel(ch.id), { duration: 20 * 60 }, { onAir: true });
+  await fitGuideToFile(a, store.getChannel(ch.id), { info: { duration: 20 * 60 } }, { onAir: true });
   assert.equal(store.get('SELECT end FROM epg WHERE id = ?', a.id).end, a.end);
 });
 
@@ -521,4 +521,145 @@ test('without the option, later parts are ordinary episodes', async () => {
   const rows = store.epgRange(ch.id, now - HOUR, Infinity);
   const eps = rows.map((r) => Number(r.video_id.split(':')[2]));
   assert.ok(eps.includes(6) && eps.includes(13), 'later parts get picked on their own');
+});
+
+// ---------------------------------------------------------------------------
+// Learned file lengths and files holding several episodes
+
+const { fileEpisodes, coveredEpisodes, recordFile } = await import('../src/lengths.js');
+const epNo = (r) => Number(r.video_id.split(':')[2]);
+const file = (name) => ({ stream: { behaviorHints: { filename: name } } });
+
+/** A 12-episode show whose episodes 3 and 4 are "Endgame (1)" and "Endgame (2)". */
+function seedFinale(id, name) {
+  const titles = { 3: 'Endgame (1)', 4: 'Endgame (2)' };
+  const videos = Array.from({ length: 12 }, (_, i) => ({ id: `${id}:1:${i + 1}`, season: 1, episode: i + 1, title: titles[i + 1] || `${name} ${i + 1}`, released: '2010-01-01T00:00:00Z' }));
+  store.cacheSet(`meta:series:${id}`, { id, type: 'series', name, poster: '', background: '', description: '', runtime: 44, videos });
+}
+
+test('episode numbers come from the file name, and only consecutive ones count', () => {
+  assert.deepEqual(fileEpisodes('Star Trek Voyager S07E25E26 Endgame (1) .mkv'), { season: 7, episodes: [25, 26] });
+  assert.deepEqual(fileEpisodes('Battlestar Galactica (2003) - S04E19-E20 - Daybreak (1080p BluRay x265 RZeroX).mkv'), { season: 4, episodes: [19, 20] });
+  assert.deepEqual(fileEpisodes('BGS S04E19-20-21 Daybreak EXTENDED (1080p x265 10bit Joy).mkv'), { season: 4, episodes: [19, 20, 21] });
+  assert.deepEqual(fileEpisodes('Star Trek- Voyager (S07E25E26) Endgame.mkv'), { season: 7, episodes: [25, 26] });
+  assert.deepEqual(fileEpisodes('Battlestar.Galactica.(2003).S04.E19.Extended.1080p.mkv'), { season: 4, episodes: [19] });
+  assert.deepEqual(fileEpisodes('Show.S01E05-720p.mkv'), { season: 1, episodes: [5] });
+  assert.deepEqual(fileEpisodes('The Office Superfan Episodes S04e03 Dunder Mifflin Infinity Part 1 (Extended Cut).mp4'), { season: 4, episodes: [3] });
+  assert.equal(fileEpisodes('Battlestar Galactica (2003) Season 1-4 S01-S04'), null);
+  // Clamped to the show's own list (Cinemeta has 19 and 20), and only when it holds the episode asked for.
+  const eps = [19, 20].map((e) => ({ id: `bsg:4:${e}`, season: 4, episode: e }));
+  const daybreak = { video_id: 'bsg:4:19', season: 4, episode: 19 };
+  assert.deepEqual(coveredEpisodes(daybreak, 'BGS S04E19-20-21 Daybreak.mkv', eps), ['bsg:4:19', 'bsg:4:20']);
+  assert.equal(coveredEpisodes(daybreak, 'BGS S04E20E21.mkv', eps), null);
+  assert.equal(coveredEpisodes(daybreak, 'BGS S04E19.mkv', eps), null);
+});
+
+test('the guide plans with real file lengths: the episode\'s own, else the show\'s usual one', async () => {
+  seedSeries('tt100', 'Learner', 22, 1, 10);
+  const ch = store.createChannel({ name: 'Learned', round_minutes: 5, fill_mode: 'sequential' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt100', name: 'Learner' });
+  const rec = (ep, seconds) => recordFile({ videoId: `tt100:1:${ep}`, metaId: 'tt100', resolution: ch.resolution, seconds });
+  rec(1, 1261.4); rec(2, 1250); rec(3, 1262); rec(5, 1890.2); // episode 5 is a "Superfan" cut
+  const now = Date.now();
+  await buildChannel(ch.id, { now });
+  const rows = store.epgRange(ch.id, now - HOUR, Infinity);
+  assertContiguous(rows);
+  const len = (ep) => { const r = rows.find((x) => epNo(x) === ep); return (r.end - r.start) / 1000; };
+  assert.equal(len(1), 1262, 'its own length, to the second');
+  assert.equal(len(5), 1891);
+  // Never played: the median of the single-episode files (1250, 1261.4, 1262, 1890.2 -> 1261.7), not Cinemeta's 22.
+  assert.equal(len(4), 1262);
+  assert.equal(len(7), 1262);
+});
+
+test('a file holding two episodes airs once as both, and the order carries on after the second', async () => {
+  seedFinale('tt101', 'Finale Seq');
+  recordFile({ videoId: 'tt101:1:3', metaId: 'tt101', resolution: 1080, seconds: 87 * 60, covers: ['tt101:1:3', 'tt101:1:4'] });
+  const ch = store.createChannel({ name: 'Combined Seq', round_minutes: 5, fill_mode: 'sequential' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt101', name: 'Finale Seq' });
+  const now = Date.now();
+  await buildChannel(ch.id, { now });
+  const rows = store.epgRange(ch.id, now - HOUR, Infinity);
+  assertContiguous(rows);
+  assert.deepEqual(rows.slice(0, 5).map(epNo), [1, 2, 3, 5, 6], 'episode 4 is inside episode 3\'s file');
+  const finale = rows[2];
+  assert.equal(finale.episode_title, 'Endgame (1) / Endgame (2)');
+  assert.equal(finale.end - finale.start, 87 * 60e3);
+  assert.ok(!rows.some((r) => epNo(r) === 4), 'never on its own');
+});
+
+test('random channels, with or without parts kept together, never air the episode a combined file already holds', async () => {
+  for (const [id, keep] of [['tt102', false], ['tt103', true]]) {
+    seedFinale(id, `Finale ${id}`);
+    recordFile({ videoId: `${id}:1:3`, metaId: id, resolution: 1080, seconds: 87 * 60, covers: [`${id}:1:3`, `${id}:1:4`] });
+    const ch = store.createChannel({ name: `Combined ${id}`, round_minutes: 5, fill_mode: 'random', options: { noRepeatDays: 0, keepPartsTogether: keep } });
+    store.addSource(ch.id, { kind: 'series', ref: id, name: id });
+    const now = Date.now();
+    await buildChannel(ch.id, { now });
+    const eps = store.epgRange(ch.id, now - HOUR, Infinity).map(epNo);
+    assert.ok(eps.includes(3), `${id}: the combined file airs`);
+    assert.ok(!eps.includes(4), `${id}: its second half never airs on its own`);
+  }
+});
+
+test('finding a combined file just before it airs gives it the time and drops the part it holds from what follows', async () => {
+  const { fitGuideToFile } = await import('../src/prefetch.js');
+  seedFinale('tt104', 'Finale Found');
+  const ch = store.createChannel({ name: 'Combined Found', round_minutes: 5, fill_mode: 'sequential', options: { keepPartsTogether: true } });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt104', name: 'Finale Found' });
+  const now = Date.now();
+  await buildChannel(ch.id, { now });
+  let rows = store.epgRange(ch.id, now - HOUR, Infinity);
+  const part1 = rows.find((r) => epNo(r) === 3);
+  assert.equal(epNo(rows[rows.indexOf(part1) + 1]), 4, 'planned as two programs to begin with');
+  await fitGuideToFile(part1, store.getChannel(ch.id), { info: { duration: 87 * 60 }, cand: file('Finale.Found.S01E03E04.Endgame.mkv') });
+  rows = store.epgRange(ch.id, now - HOUR, Infinity);
+  assertContiguous(rows);
+  const row = rows.find((r) => r.id === part1.id);
+  assert.equal(row.end - row.start, 87 * 60e3, 'the whole file');
+  assert.equal(row.episode_title, 'Endgame (1) / Endgame (2)');
+  assert.equal(epNo(rows[rows.indexOf(row) + 1]), 5, 'the show carries on after the second part');
+  assert.ok(!rows.some((r) => r.start > now && epNo(r) === 4), 'the second part is gone from the guide');
+  // Next time the release is two separate files: part 2 gets its turn again, straight after part 1.
+  await fitGuideToFile(row, store.getChannel(ch.id), { info: { duration: 44 * 60 }, cand: file('Finale.Found.S01E03.Endgame.Part1.mkv') });
+  rows = store.epgRange(ch.id, now - HOUR, Infinity);
+  assertContiguous(rows);
+  const single = rows.find((r) => r.id === part1.id);
+  assert.equal(single.end - single.start, 44 * 60e3);
+  assert.equal(single.episode_title, 'Endgame (1)');
+  assert.equal(epNo(rows[rows.indexOf(single) + 1]), 4);
+});
+
+test('a second part whose file opens with the first is not played under its own name', async () => {
+  const { fitGuideToFile } = await import('../src/prefetch.js');
+  seedFinale('tt105', 'Finale Late');
+  const ch = store.createChannel({ name: 'Combined Late', round_minutes: 5, fill_mode: 'sequential' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt105', name: 'Finale Late' });
+  const now = Date.now();
+  await buildChannel(ch.id, { now });
+  const part2 = store.epgRange(ch.id, now - HOUR, Infinity).find((r) => epNo(r) === 4);
+  await fitGuideToFile(part2, store.getChannel(ch.id), { info: { duration: 87 * 60 }, cand: file('Finale Late (S01E03E04) Endgame.mkv') });
+  const rows = store.epgRange(ch.id, now - HOUR, Infinity);
+  assertContiguous(rows);
+  const there = rows.find((r) => r.start === part2.start);
+  assert.equal(epNo(there), 5, 'the next episode takes its place');
+  assert.ok(!rows.some((r) => r.start >= part2.start && epNo(r) === 4));
+});
+
+test('a combined file is allowed its length: maxItemLength counts its episodes, and repairGuide leaves it alone', async () => {
+  const { maxItemLength } = await import('../src/scheduler.js');
+  const { repairGuide } = await import('../src/repair.js');
+  seedFinale('tt106', 'Daybreak');
+  const ch = store.createChannel({ name: 'Combined Repair', round_minutes: 5, fill_mode: 'sequential' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt106', name: 'Daybreak' });
+  const item = { type: 'series', meta_id: 'tt106', video_id: 'tt106:1:3' };
+  assert.ok(await maxItemLength(item, ch) < 152.5 * 60e3, 'one 44-minute episode can\'t be 152 minutes');
+  recordFile({ videoId: 'tt106:1:3', metaId: 'tt106', resolution: 1080, seconds: 152.5 * 60, covers: ['tt106:1:3', 'tt106:1:4'] });
+  assert.ok(await maxItemLength(item, ch) > 152.5 * 60e3, 'two can');
+  const now = Date.now();
+  await buildChannel(ch.id, { now });
+  const row = store.epgRange(ch.id, now - HOUR, Infinity).find((r) => epNo(r) === 3);
+  assert.equal(row.end - row.start, 152.5 * 60e3);
+  const fixed = await repairGuide({ now });
+  assert.ok(!fixed.some((f) => /Daybreak/.test(f)), fixed.join('\n'));
 });

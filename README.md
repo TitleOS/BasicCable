@@ -20,6 +20,7 @@ Each channel has a guide that runs on the real clock. Open a channel in Stremio 
 - **HDR**: *Prefer HDR* picks HDR10, HDR10+ or HLG over SDR, and *Prefer HDR10* puts HDR10/HDR10+ first. Neither one gives up resolution for HDR. With *Avoid Dolby Vision-only releases* ticked, a Dolby Vision file without an HDR10 layer doesn't count as HDR.
 - **No-repeat window**: a channel won't air the same episode or movie again within 3 days, or whatever window you set. Each channel keeps 90 days of history, shown in the channel editor. If every choice is a repeat (a small pool), the one shown longest ago plays. Episodes that were cut short don't count.
 - **Two-part episodes together**: optionally, multi-part stories air back to back and in order, even on channels with shuffled or random episodes. See [Two-part episodes](#two-part-episodes).
+- **A guide that learns**: programs are planned with the real lengths of their files once they've been played, and a file holding two episodes (`S07E25E26`) airs once as both. See [Scheduling details](#scheduling-details).
 - **Commercial breaks**: upload your own old commercials, bumpers and promos into bundles ("2000s Kids", "Adult Swim Bumps") and play 1–3 of them between programs. See [Commercials](#commercials).
 - **"Up next" box**: optionally, during a program's last minute, a box in the corner shows the next two programs. See [Up next box](#up-next-box).
 - **Weather, news and sports channels**: generated channels with the forecast for your zip code over classical music; the latest headlines from AP, NPR, PBS and your own RSS feeds scrolling over Bing's picture of the day, with jazz; and scorecards for your state's pro and college teams, with LIVE scores and the over-the-air channel carrying each game. See [Utility channels](#utility-channels).
@@ -119,12 +120,18 @@ The desktop, Android and Android TV apps accept plain `http://` LAN addresses. *
 
 ## Scheduling details
 
-A channel is planned from Cinemeta runtimes (one value per series, such as "21 min", rounded up per channel). Real files run shorter or longer, and the guide is corrected as their lengths become known. It shows what's actually on, to the minute, rather than neat :00 and :30 times:
+Every file a channel prepares has its real length remembered, per episode (or movie) and resolution, and the guide is planned with those:
+
+- An episode that has been played before is planned at its file's length, to the second, plus the commercial break.
+- An episode not played yet is planned at the show's usual length: the median of its files so far, once three are known. Sitcoms whose Cinemeta runtime says "22 min" but whose files run 20 stop pulling every later program a few minutes earlier when they air.
+- Otherwise, as at first, from the Cinemeta runtime (one value per series, such as "21 min"), rounded up per channel.
+
+The lengths are kept in the database, so a restart or a rebuild keeps them, and they're replaced whenever a newer file is checked. Real files still run shorter or longer than planned, and the guide is corrected as their lengths become known. It shows what's actually on, to the minute, rather than neat :00 and :30 times:
 
 - About 10 minutes before a program airs, its file is prepared and its slot is set to the file's exact length, plus the commercial break if the channel has one. Everything after it moves to match. This happens whether or not anyone is watching.
 - When a program starts at a different time than the guide says, that program and everything after it move to the real start time. Differences of a few seconds are ignored.
 - Nothing is replayed: after a program ends, the channel only moves on to programs later in the guide.
-- Moving the guide changes times, never what plays or in what order. Long episodes get their full length: double-length premieres and finales, two-parters and extended cuts, up to three times the series' runtime or the runtime plus 90 minutes, whichever is more. A file that clearly isn't one episode keeps its planned slot: under half the runtime (a bad length header) or over that limit (a whole season in one file). A program that starts before it was prepared is sized to its file when it starts, so it isn't cut off either.
+- Moving the guide changes times, never what plays or in what order. Long episodes get their full length: double-length premieres and finales, two-parters and extended cuts, up to three times the series' runtime or the runtime plus 90 minutes, whichever is more. A file holding several episodes gets that limit for each of them (see [Episodes in one file](#episodes-in-one-file)). A file that clearly isn't one episode keeps its planned slot: under half the runtime (a bad length header) or over that limit (a whole season in one file). A program that starts before it was prepared is sized to its file when it starts, so it isn't cut off either.
 
 Time slots:
 
@@ -152,6 +159,16 @@ With **Keep two-part episodes together** ticked on a channel (MCP: `keep_parts_t
 - Some shows have long stories. *Star Wars: The Clone Wars* numbers most episodes as parts of 2- to 5-episode arcs, so a channel full of it gets runs of an hour or two of one arc.
 
 Turning it on or off replans that channel's guide.
+
+### Episodes in one file
+
+Some releases put two episodes in one file, usually a finale: Voyager's `S07E25E26 Endgame` or Battlestar Galactica's `S04E19-E20 Daybreak`. Stream addons return that same file for both episodes. Basic Cable reads the episode numbers from the file name (`S07E25E26`, `S04E19-E20`, `S04E19-20-21`) when the file is prepared, about 10 minutes before it airs, and from then on:
+
+- The first episode airs as the whole file, with a slot as long as the file. The guide lists it as both episodes, *Endgame (1) / Endgame (2)*.
+- The episodes the file holds never air on their own, on any channel, whether or not two-part episodes are kept together. In-order shows carry on after the last of them, and with parts kept together, the next part of a longer story follows the file.
+- If a later episode is about to air and its file turns out to start with the episode before it, that slot is planned again instead of playing the pair under the later episode's name.
+- Only numbers the show's own episode list has count. A DVD-numbered `S04E19-20-21` holds Battlestar Galactica's episodes 19 and 20, as Cinemeta lists them. Season pack names (`S01-S04`) are ignored. Without episode numbers in the file name, a long file is treated as one long episode.
+- If a later release splits the episodes again, they go back to airing one after the other.
 
 ## Subtitles
 
@@ -302,7 +319,7 @@ Opening a channel would otherwise wait for every stream addon to answer and then
 
 Opening the channel then starts ffmpeg right away, and the program's log line says `stream was prepared ahead`. In testing with addons that took 5 seconds to answer, tune-in went from 6.2 s to 1.0 s. The playlist is handed to the player as soon as the first segment is written; the next ones follow within seconds, before the player asks again.
 
-Preparing a stream also reveals the file's real length, and the program's guide slot is set to match it. A Superfan episode gets its full extended length instead of being cut off, and a 21-minute file in a 25-minute slot hands the extra 4 minutes to the next program. Only programs that haven't started are changed. See [Scheduling details](#scheduling-details).
+Preparing a stream also reveals the file's real length, and the program's guide slot is set to match it. A Superfan episode gets its full extended length instead of being cut off, and a 21-minute file in a 25-minute slot hands the extra 4 minutes to the next program. Only programs that haven't started are changed. The length is remembered, so the next time that episode (or another of the show) is planned, the guide already has it right. A file holding two episodes is spotted here too. See [Scheduling details](#scheduling-details).
 
 ### Episodes with nothing playable
 
