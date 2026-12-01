@@ -146,9 +146,8 @@ export async function fitGuideToFile(item, channel, prep, { onAir = false } = {}
       'keeping its guide slot');
     return;
   }
-  // A length header that can't be right; don't cut the program off. (A file that stopped being several
-  // episodes in one is expected to be much shorter than the slot planned for them.)
-  if (actual < scheduled / 2 && !regrouped) return;
+  // A much shorter file is taken at its word: half-length episodes are common (The Fairly OddParents, Phineas
+  // and Ferb), and debrid placeholder clips were already turned away when the stream was prepared.
   recordFile({ videoId: item.video_id, metaId: item.meta_id, resolution: channel.resolution, seconds: info.duration, covers: held });
   if (held) {
     log.info(`channel ${channel.number}: ${itemLabel(item)} is one file of ${held.length} episodes ` +

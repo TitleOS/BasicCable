@@ -368,6 +368,26 @@ test('a double-length episode already on air gets its full length instead of bei
   assert.equal(store.get('SELECT end FROM epg WHERE id = ?', a.id).end, a.end);
 });
 
+test('a half-length episode is learned and its slot shortened, not ignored', async () => {
+  const { fitGuideToFile } = await import('../src/prefetch.js');
+  const { fileFact } = await import('../src/lengths.js');
+  seedSeries('tt041', 'Half Hour Pair', 25, 1, 6); // listed at 25 min, each file one 11-minute segment
+  const ch = store.createChannel({ name: 'Segments', round_minutes: 5, fill_mode: 'sequential' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt041', name: 'Half Hour Pair' });
+  const now = Date.now();
+  await buildChannel(ch.id, { now });
+  const item = store.epgRange(ch.id, now, Infinity).find((r) => r.start > now);
+  const next = store.epgAfter(ch.id, item.start);
+  assert.equal(item.end - item.start, 25 * 60e3);
+  await fitGuideToFile(item, store.getChannel(ch.id), { info: { duration: 11 * 60 } });
+  assert.equal(fileFact(item.video_id, store.getChannel(ch.id).resolution)?.seconds, 660, 'its length is remembered');
+  const fitted = store.get('SELECT * FROM epg WHERE id = ?', item.id);
+  assert.equal(fitted.end - fitted.start, 11 * 60e3, 'the slot is the file, not 25 minutes');
+  const after = store.epgAfter(ch.id, fitted.start);
+  assert.equal(after.video_id, next.video_id, 'the same episode follows, just earlier');
+  assert.equal(after.start, fitted.end);
+});
+
 test('a channel whose titles all failed recently still gets a guide instead of "nothing on"', async () => {
   seedSeries('tt050', 'Outage A', 30, 1, 3);
   seedSeries('tt051', 'Outage B', 30, 1, 3);
