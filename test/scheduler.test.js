@@ -630,6 +630,26 @@ test('finding a combined file just before it airs gives it the time and drops th
   assert.equal(epNo(rows[rows.indexOf(single) + 1]), 4);
 });
 
+test('a combined file found when part 1 is already on air still gets its time, and part 2 is dropped', async () => {
+  const { fitGuideToFile } = await import('../src/prefetch.js');
+  seedFinale('tt107', 'Finale On Air');
+  const ch = store.createChannel({ name: 'Combined On Air', round_minutes: 5, fill_mode: 'sequential', options: { keepPartsTogether: true } });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt107', name: 'Finale On Air' });
+  store.run('INSERT INTO cursors(channel_id, key, value) VALUES (?, ?, ?)', ch.id, 'ep:tt107', 'tt107:1:2');
+  await buildChannel(ch.id, { now: Date.now() - 5 * 60e3 });
+  const onAir = store.epgAt(ch.id, Date.now());
+  assert.equal(epNo(onAir), 3, 'part 1 is on air');
+  assert.equal(epNo(store.epgAfter(ch.id, onAir.start)), 4);
+  await fitGuideToFile(onAir, store.getChannel(ch.id), { info: { duration: 87 * 60 }, cand: file('Finale On Air S01E03E04.mkv') }, { onAir: true });
+  const rows = store.epgRange(ch.id, onAir.start, Infinity);
+  assertContiguous(rows);
+  assert.equal(rows[0].id, onAir.id);
+  assert.equal(rows[0].end - rows[0].start, 87 * 60e3, 'the whole file');
+  assert.equal(rows[0].episode_title, 'Endgame (1) / Endgame (2)');
+  assert.equal(epNo(rows[1]), 5, 'the order carries on after part 2');
+  assert.ok(!rows.some((r) => epNo(r) === 4));
+});
+
 test('a second part whose file opens with the first is not played under its own name', async () => {
   const { fitGuideToFile } = await import('../src/prefetch.js');
   seedFinale('tt105', 'Finale Late');

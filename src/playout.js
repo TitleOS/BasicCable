@@ -290,8 +290,10 @@ export class ChannelRunner {
     const waited = Date.now() - t0;
 
     // Normally the prefetcher already sized this program's slot to its file. If it didn't get to (tuned in
-    // right after a restart, prefetching off), make room for a longer file now rather than cutting it off.
-    if (prep.info?.duration && prep.info.duration * 1000 > item.end - item.start) {
+    // right after a restart, prefetching off), make room for a longer file now rather than cutting it off, and
+    // remember the file's length either way (a shorter one is left for the next program's start to correct).
+    if (prep.info?.duration && !prep.fitted) {
+      prep.fitted = true;
       await fitGuideToFile(item, channel, prep, { onAir: true }).catch((e) => log.warn(`channel ${channel.number}: couldn't fit the guide: ${e.message}`));
       item = store.get('SELECT * FROM epg WHERE id = ?', item.id) || item;
     }

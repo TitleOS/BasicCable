@@ -290,7 +290,16 @@ async function tick() {
         // (after the usual spacing), so a run of bad episodes is skipped in one pass.
         let id = listed.id;
         for (let tries = 0; id && tries < 6; tries++) {
-          if (fresh(ready.get(keyOf(listed, channel))) && tries === 0) break;
+          const hit = ready.get(keyOf(listed, channel));
+          if (fresh(hit) && tries === 0) {
+            // Already prepared, usually by a viewer's runner warming up what comes next: fit the guide to it all
+            // the same, once, so watched channels learn lengths and spot combined files ahead of air too.
+            if (!hit.failed && !hit.fitted) {
+              hit.fitted = true;
+              await fitGuideToFile(listed, channel, hit);
+            }
+            break;
+          }
           const wait = nextLookupAt - Date.now();
           if (wait > 0) await sleep(wait);
           // While we waited, a viewer may have prepared it, or the guide may have been replanned.
@@ -315,6 +324,7 @@ async function tick() {
           }
           log.info(`prefetch: channel ${channel.number}: ${itemLabel(item)} ready in ${((Date.now() - t0) / 1000).toFixed(1)}s ` +
             `(${prep.info.video?.height || '?'}p, ${prep.info.duration ? Math.round(prep.info.duration / 60) + ' min' : 'unknown length'})`);
+          prep.fitted = true;
           await fitGuideToFile(item, channel, prep);
           break;
         }
