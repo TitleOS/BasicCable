@@ -168,9 +168,10 @@ export function registerAddon(router) {
     if (!channel || !channel.enabled) throw new HttpError(404, 'No such channel');
     const ip = clientIp(req);
     // The "Skip" stream: cut the program it was offered for short first (only on a real GET; Stremio's server
-    // sends a HEAD as well, and that must not skip anything).
+    // sends a HEAD as well, and that must not skip anything). The player is opening the stream afresh, so the
+    // channel's stream starts over too: otherwise it would first play the skipped program's last published video.
     const skip = req.method === 'GET' && new URL(req.url, 'http://local').searchParams.get('skip');
-    if (skip) await skipToNext(channel.id, skip);
+    if (skip) await skipToNext(channel.id, skip, { restart: true });
     await getRunner(channel.id);
     tuneIn(ip, channel.id);
     await liveRunner(channel.id, ip);
