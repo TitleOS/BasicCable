@@ -295,7 +295,8 @@ async function tick() {
             // the same, once, so watched channels learn lengths and spot combined files ahead of air too.
             if (!hit.failed && !hit.fitted) {
               hit.fitted = true;
-              await fitGuideToFile(listed, channel, hit);
+              hit.fitting = fitGuideToFile(listed, channel, hit);
+              await hit.fitting;
             }
             break;
           }
@@ -323,8 +324,13 @@ async function tick() {
           }
           log.info(`prefetch: channel ${channel.number}: ${itemLabel(item)} ready in ${((Date.now() - t0) / 1000).toFixed(1)}s ` +
             `(${prep.info.video?.height || '?'}p, ${prep.info.duration ? Math.round(prep.info.duration / 60) + ' min' : 'unknown length'})`);
-          prep.fitted = true;
-          await fitGuideToFile(item, channel, prep);
+          // The runner may pick this stream up while the guide is being fitted: it waits for `fitting` (and when
+          // the runner got it first, it is the one fitting).
+          if (!prep.fitted) {
+            prep.fitted = true;
+            prep.fitting = fitGuideToFile(item, channel, prep);
+          }
+          await prep.fitting;
           break;
         }
       }

@@ -292,11 +292,14 @@ export class ChannelRunner {
     // Normally the prefetcher already sized this program's slot to its file. If it didn't get to (tuned in
     // right after a restart, prefetching off), make room for a longer file now rather than cutting it off, and
     // remember the file's length either way (a shorter one is left for the next program's start to correct).
+    // The prefetcher may be fitting it right now (it prepared this very stream a moment ago): wait for that
+    // rather than start with the slot as it was, or a longer file is cut off at its old end.
     if (prep.info?.duration && !prep.fitted) {
       prep.fitted = true;
-      await fitGuideToFile(item, channel, prep, { onAir: true }).catch((e) => log.warn(`channel ${channel.number}: couldn't fit the guide: ${e.message}`));
-      item = store.get('SELECT * FROM epg WHERE id = ?', item.id) || item;
+      prep.fitting = fitGuideToFile(item, channel, prep, { onAir: true });
     }
+    await prep.fitting?.catch((e) => log.warn(`channel ${channel.number}: couldn't fit the guide: ${e.message}`));
+    item = store.get('SELECT * FROM epg WHERE id = ?', item.id) || item;
 
     // Warm up whatever comes next so the hand-over is quick.
     const next = store.epgAfter(this.channelId, item.start);
@@ -306,6 +309,8 @@ export class ChannelRunner {
     let noSubs = false; // the subtitles' own connection failed: play this stream without them
     for (let attempt = 0; prep && attempt < 6; attempt++) {
       if (this.stopped) return 'done';
+      // Each run goes by the guide as it is now: the slot may have been resized since the last one.
+      item = store.get('SELECT * FROM epg WHERE id = ?', item.id) || item;
       const { cand, info } = prep;
       if (longGop.has(cand.url)) transcode = true;
       // Normally the live position. After a mid-program drop, where it stopped (nothing gets skipped; the end is
