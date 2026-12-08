@@ -35,6 +35,7 @@ const LONG_SEGMENT_SECONDS = 12;
 // How far ahead of the wall clock a live overlay (the air traffic channel's planes) is drawn: enough for a
 // segment or two of cushion, little enough that the planes are where they are.
 const OVERLAY_AHEAD_MS = 12000;
+const OVERLAY_CATCH_UP_MS = 5000;
 const LAG_WARN_SECONDS = 2; // this far behind real time, players are eating into their cushion: say so
 const LAG_LOG_MS = 60000; // and repeat it this often while it lasts
 const LAG_RATE_MS = 30000; // the production speed in those warnings is measured over about this long
@@ -538,7 +539,7 @@ export class ChannelRunner {
    * Pipe a live overlay into a running utility ffmpeg (the air traffic channel's planes): `overlay.fps`
    * pictures a second, each drawn for the moment it will be on screen. Drawing is held back to stay at most
    * OVERLAY_AHEAD_MS ahead of the wall clock, which is what keeps the picture live: ffmpeg can't get further
-   * ahead than its last picture. A picture that would already be late reuses the one before it to catch up.
+   * ahead than its last picture. When drawing falls behind, the picture before is sent again to catch up.
    */
   async feedOverlay(stdin, overlay, { contentStart }) {
     let closed = false;
@@ -551,8 +552,10 @@ export class ChannelRunner {
       const at = (this.timeBase ?? origin) + (contentStart + k / overlay.fps) * 1000;
       while (!closed && !this.stopped && at - Date.now() > OVERLAY_AHEAD_MS) await sleep(Math.min(500, at - Date.now() - OVERLAY_AHEAD_MS));
       if (closed || this.stopped) break;
+      // Drawing normally runs OVERLAY_AHEAD_MS ahead; under 5 s ahead it has fallen behind (a busy host), and
+      // the last picture is sent again rather than let the stream stall while the next one is drawn.
       let buf = last;
-      if (!last || at > Date.now() - 2000) {
+      if (!last || at - Date.now() > OVERLAY_CATCH_UP_MS) {
         try {
           buf = last = await overlay.draw(at);
         } catch (e) {

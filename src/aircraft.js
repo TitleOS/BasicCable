@@ -10,7 +10,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { config, log, VERSION } from './config.js';
 
-const UA = { 'user-agent': `BasicCable/${VERSION} (+https://github.com/TitleOS/BasicCable)` };
+const UA = { 'user-agent': `BasicCable/${VERSION}` };
 const FONT = "Montserrat, 'DejaVu Sans', Arial, sans-serif";
 const TILE = 256;
 const BASE_W = 1920;
@@ -392,7 +392,7 @@ export function aircraftOverlay(planes, { width, height, view, at = Date.now(), 
   for (const { p, here } of shown) {
     const color = altitudeColor(p);
     const rot = Number.isFinite(p.track) ? Math.round(p.track) : 0;
-    const scale = r1(((isHeli(p) ? 1 : SIZE[p.category] || 1) * L.S) * 1.25 * 100) / 100;
+    const scale = r1(((isHeli(p) ? 1.3 : SIZE[p.category] || 1) * L.S) * 1.25 * 100) / 100;
     const g = `transform="translate(${r1(here.x)},${r1(here.y)}) rotate(${rot}) scale(${scale})"`;
     if (isHeli(p)) {
       out.push(`<g ${g} stroke="#0b0f18" stroke-width="1.4"><path d="M-1.2,4 L-1.2,16 L1.2,16 L1.2,4 Z M-4,15 L4,15" fill="${color}"/><ellipse rx="5" ry="7" fill="${color}"/><path d="M-13,-13 L13,13 M-13,13 L13,-13" stroke="${color}" stroke-width="2"/></g>`);
@@ -404,9 +404,11 @@ export function aircraftOverlay(planes, { width, height, view, at = Date.now(), 
     const name = p.flight || p.hex.toUpperCase();
     const lx = r1(here.x + px(20));
     const halo = `stroke="#000" stroke-width="${px(4)}" stroke-opacity="0.7" paint-order="stroke" stroke-linejoin="round"`;
-    out.push(`<text x="${lx}" y="${r1(here.y - px(4))}" fill="#fff" font-size="${px(20)}" font-weight="700" ${halo}>${esc(name)}${p.type ? `<tspan fill="#c9ced9" font-weight="400"> ${esc(p.type)}</tspan>` : ''}</text>`);
+    out.push(`<text x="${lx}" y="${r1(here.y - px(4))}" fill="#fff" font-size="${px(20)}" font-weight="700" ${halo}>${esc(name)}${p.type ? `<tspan dx="${px(8)}" fill="#c9ced9" font-weight="400">${esc(p.type)}</tspan>` : ''}</text>`);
     const detail = planeDetail(p);
-    if (detail) out.push(`<text x="${lx}" y="${r1(here.y + px(18))}" fill="${altitudeColor(p, 78)}" font-size="${px(17)}" ${halo}>${esc(detail)}</text>`);
+    // The climb and descent arrows aren't in the card font; DejaVu draws them full size.
+    const arrows = esc(detail).replace(/[↑↓]/, (a) => `<tspan font-family="'DejaVu Sans'" font-weight="700">${a}</tspan>`);
+    if (detail) out.push(`<text x="${lx}" y="${r1(here.y + px(18))}" fill="${altitudeColor(p, 78)}" font-size="${px(17)}" ${halo}>${arrows}</text>`);
   }
   out.push('</g>');
   const helis = shown.filter((s) => isHeli(s.p)).length;
