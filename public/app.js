@@ -249,7 +249,7 @@ async function viewChannels(id) {
     editor.append(channelForm(ch),
       h('div', { class: 'panel' }, h('h2', {}, 'Generated channel'),
         h('p', { class: 'hint' }, 'This channel is drawn live by Basic Cable, so it has no pool, time slots or commercial breaks. ',
-          `Its settings (${{ news: 'sources and feeds', sports: 'state, teams, more sports, over-the-air channels', aircraft: 'tracker address, map size, imagery' }[ch.options.utility.kind] || 'place, forecast length, units'}) are on the `, h('a', { href: '#/utilities' }, 'Utilities'), ' page.')),
+          `Its settings (${{ news: 'sources and feeds', sports: 'state, teams, more sports, over-the-air channels' }[ch.options.utility.kind] || 'place, forecast length, units'}) are on the `, h('a', { href: '#/utilities' }, 'Utilities'), ' page.')),
       dangerPanel(ch));
     return;
   }
@@ -703,7 +703,6 @@ function utilityPanel(u) {
   const field = (label, el, hint) => h('label', { class: 'field' }, label, el, hint ? h('span', { class: 'hint' }, hint) : null);
   const news = u.kind === 'news';
   const sports = u.kind === 'sports';
-  const air = u.kind === 'aircraft';
   const sp = sports ? sportsSettings(u) : null;
   const f = {
     enabled: h('input', { type: 'checkbox', checked: u.enabled }),
@@ -713,9 +712,6 @@ function utilityPanel(u) {
     days: h('select', {}, [3, 4, 5, 6, 7].map((d) => h('option', { value: d, selected: d === Number(c.days || 5) }, `${d} days`))),
     units: h('select', {}, [['F', 'Fahrenheit (°F)'], ['C', 'Celsius (°C)'], ['K', 'Kelvin (K)']].map(([v, l]) => h('option', { value: v, selected: v === (c.units || 'F') }, l))),
     sources: Object.fromEntries(Object.entries(u.defaultSources || {}).map(([k]) => [k, h('input', { type: 'checkbox', checked: c.sources?.[k] !== false })])),
-    url: h('input', { type: 'text', value: c.url || '', placeholder: 'e.g. http://192.168.1.20:8080 (the address of its tar1090 page)' }),
-    zoom: h('select', {}, (u.aircraft?.zooms || []).map((z) => h('option', { value: z.zoom, selected: z.zoom === Number(c.zoom || 12) }, `About ${z.miles} miles across${z.zoom === 12 ? ' (default)' : ''}`))),
-    imagery: h('select', {}, (u.aircraft?.imagery || []).map((m) => h('option', { value: m.key, selected: m.key === (c.imagery || 'google') }, m.name))),
     feeds: h('textarea', { rows: 3, placeholder: 'One RSS or Atom feed URL per line, e.g. https://feeds.bbci.co.uk/news/world/rss.xml', style: { width: '100%' } }, (c.feeds || []).map((x) => x.url).join('\n')),
   };
   const resolved = c.resolved ? h('span', { class: 'hint' }, `Found: ${[c.resolved.name, c.resolved.region, c.resolved.country].filter(Boolean).join(', ')}`) : null;
@@ -731,7 +727,6 @@ function utilityPanel(u) {
       body.sources = Object.fromEntries(Object.entries(f.sources).map(([k, el]) => [k, el.checked]));
       body.feeds = f.feeds.value.split('\n').map((s) => s.trim()).filter(Boolean);
     } else if (sports) Object.assign(body, sp.body());
-    else if (air) Object.assign(body, { url: f.url.value, zoom: Number(f.zoom.value), imagery: f.imagery.value });
     else Object.assign(body, { place: f.place.value, days: Number(f.days.value), units: f.units.value });
     const r = await api(`/api/utilities/${u.kind}`, { method: 'PUT', body });
     if (r.rejected?.length) {
@@ -745,13 +740,7 @@ function utilityPanel(u) {
     const s = (u.sources || []).find((x) => x.key === key);
     return !s || !s.checked ? '' : s.error ? ` · not answering: ${s.error}` : ` · ${s.count} headline${s.count === 1 ? '' : 's'}`;
   };
-  const settings = air
-    ? [field('ADS-B tracker', f.url, 'The address of your tar1090 or readsb page. It is checked when you save, and the map is centred on the antenna\'s location as the tracker reports it.'),
-      field('Map size', f.zoom, 'How much of the area around the antenna the map shows.'),
-      field('Satellite imagery', f.imagery, 'Google\'s tiles are not an official service and may stop working; Esri\'s are the fallback.'),
-      field('Channel number', f.number, 'Leave empty to take the next free number'),
-      field('Channel name', f.name)]
-    : sports
+  const settings = sports
     ? [...sp.fields, field('Channel number', f.number, 'Leave empty to take the next free number'), field('Channel name', f.name)]
     : news
     ? [h('div', { class: 'field' }, 'Sources',
@@ -781,7 +770,6 @@ function utilityPanel(u) {
     h('div', { class: 'grid-form' }, ...settings),
     sports ? sp.below : null,
     resolved,
-    air && c.center ? h('p', { class: 'hint', style: { marginTop: '10px' } }, `Tracker found${c.tracker?.version ? ` (readsb/tar1090 ${c.tracker.version})` : ''}. Planes appear about half a minute after the tracker sees them, the time a live stream takes to reach the TV.`) : null,
     news ? h('p', { class: 'hint', style: { marginTop: '10px' } }, 'The background is Bing\'s picture of the day (the last eight, one per song, each with its credit). The music plays about 9 dB below the weather channel.') : null,
     m ? h('div', { class: 'field', style: { marginTop: '12px' } }, `Music: ${m.name}`,
       h('span', { class: 'hint' }, `${m.description} ${musicLine}`),

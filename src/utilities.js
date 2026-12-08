@@ -15,7 +15,6 @@ import { DEFAULT_SOURCES, MAX_FEEDS, checkFeed, feedUrl, activeSources, fetchHea
 import { newsCard, newsLayout, tickerStrip } from './newscard.js';
 import { STATES, EVENT_SPORTS, DEFAULT_OTA, parseOta, ensureTeamIndex, indexStatus, sportsCards, paginate, selectedTeams } from './sports.js';
 import { sportsPage, sportsLayout } from './sportscard.js';
-import { ZOOMS, IMAGERY, trackerBase, checkTracker, trackerFor, refreshTracker, satelliteMap, makeView, mapMiles, aircraftChrome, aircraftLayout, drawPlanes } from './aircraft.js';
 
 const HOUR = 3600e3;
 const FORECAST_TTL = 15 * 60 * 1000;
@@ -39,13 +38,6 @@ export const UTILITY_KINDS = {
     channelName: 'Sports',
     description: 'Scorecards for the teams in your state, pro and college, men\'s and women\'s: each team\'s last game, who it played, the final score and the date. A game in progress shows LIVE with the score as it stands and the over-the-air channel carrying it. UFC, golf, tennis and racing can be added. Big band jazz plays underneath.',
     defaults: { state: '', teams: null, extras: {}, ota: {}, music: 'jazz' },
-    musicGainDb: -6,
-  },
-  aircraft: {
-    name: 'Air Traffic',
-    channelName: 'Air Traffic',
-    description: 'Planes and helicopters overhead, live from your own ADS-B receiver (tar1090 or readsb), drawn with the paths they have flown on a satellite map of your area. A plane\'s path disappears when it does. Classical music plays underneath.',
-    defaults: { url: '', zoom: 12, imagery: 'google', music: 'classical' },
     musicGainDb: -6,
   },
 };
@@ -132,31 +124,6 @@ export async function utilityConfig(kind, body, previous = null, notes = {}) {
     }
     if (!cfg.state) throw Object.assign(new Error('Pick a state'), { status: 400 });
   }
-  if (kind === 'aircraft') {
-    if (body.zoom !== undefined) {
-      const z = parseInt(body.zoom, 10);
-      if (!ZOOMS.includes(z)) throw Object.assign(new Error(`Map size must be zoom ${ZOOMS[0]} to ${ZOOMS[ZOOMS.length - 1]}`), { status: 400 });
-      cfg.zoom = z;
-    }
-    if (body.imagery !== undefined) {
-      if (!IMAGERY[body.imagery]) throw Object.assign(new Error(`Imagery must be ${Object.keys(IMAGERY).join(' or ')}`), { status: 400 });
-      cfg.imagery = String(body.imagery);
-    }
-    if (body.url !== undefined) {
-      let base;
-      try { base = trackerBase(body.url); } catch (e) { throw Object.assign(new Error(e.message), { status: 400 }); }
-      if (base !== cfg.url || !cfg.center) {
-        // The map is centred on the antenna, as the tracker reports it.
-        try {
-          const found = await checkTracker(base, { fetchImpl: notes.fetchImpl });
-          Object.assign(cfg, { url: base, center: found.center, tracker: { version: found.version } });
-        } catch (e) {
-          throw Object.assign(new Error(e.message), { status: 400 });
-        }
-      }
-    }
-    if (!cfg.url || !cfg.center) throw Object.assign(new Error('Enter your ADS-B tracker\'s address'), { status: 400 });
-  }
   if (kind === 'weather') {
     if (body.days !== undefined) {
       const d = parseInt(body.days, 10);
@@ -204,10 +171,6 @@ export function listUtilities() {
       sports: kind === 'sports' ? {
         states: STATES, index: indexStatus(), defaultOta: DEFAULT_OTA,
         extras: Object.entries(EVENT_SPORTS).map(([k, d]) => ({ key: k, name: d.name })),
-      } : undefined,
-      aircraft: kind === 'aircraft' ? {
-        zooms: ZOOMS.map((zoom) => ({ zoom, miles: Math.round(mapMiles(cfg.center?.lat ?? 45, zoom)) })),
-        imagery: Object.entries(IMAGERY).map(([key, d]) => ({ key, name: d.name })),
       } : undefined,
     };
   });
@@ -266,9 +229,6 @@ export function utilityText(u) {
       title: 'Scoreboard', subtitle: where,
       description: `Final scores and live games for ${where || 'your state'}'s teams${extras.length ? `, plus ${extras.join(', ')}` : ''}, with big band jazz.`,
     };
-  }
-  if (u?.kind === 'aircraft') {
-    return { title: 'Live Air Traffic', subtitle: 'From your ADS-B receiver', description: 'Planes and helicopters overhead, live from your ADS-B receiver, with their paths on a satellite map, and classical music.' };
   }
   const def = UTILITY_KINDS[u?.kind];
   return { title: def?.name || u?.kind || 'Utility', subtitle: '', description: def?.description || '' };
@@ -367,7 +327,6 @@ export async function renderUtilityFrame(channel, { nowPlaying = '', dir, name =
     };
   }
   if (u.kind === 'sports') return renderSports(channel, u, { nowPlaying, dir, name, width, height, svgFile, png });
-  if (u.kind === 'aircraft') return renderAircraft(channel, u, { nowPlaying, dir, name, width, height, svgFile, png });
   throw new Error(`Unknown utility ${u.kind}`);
 }
 
@@ -411,29 +370,6 @@ async function renderSports(channel, u, { nowPlaying, dir, name, width, height, 
   return frame;
 }
 
-/**
- * The air traffic channel's picture for a song: the satellite map with the title box, scale and song drawn
- * on (`png`), and `overlay`, which draws the planes for a given moment, once a second, for the playout to
- * pipe in on top. A tracker that isn't answering leaves the map up with a note; it isn't a failure.
- */
-async function renderAircraft(channel, u, { nowPlaying, dir, name, width, height, svgFile, png }) {
-  const map = await satelliteMap(u, { dir: path.join(config.dataDir, 'aircraft') });
-  const view = makeView(u.center, u.zoom, width, height);
-  fs.writeFileSync(svgFile, aircraftChrome({ width, height, view, nowPlaying, credit: IMAGERY[u.imagery]?.credit || '' }));
-  try {
-    await ffmpeg(['-i', map, '-i', svgFile, '-filter_complex', `[0]scale=${width}:${height}[bg];[bg][1]overlay=0:0,format=bgr24`, '-frames:v', '1', '-update', '1', png], 'the map');
-  } finally {
-    fs.rmSync(svgFile, { force: true });
-  }
-  const tracker = trackerFor(channel.id, u.url);
-  refreshTracker(tracker);
-  const planesFile = path.join(dir, `${name}-planes.svg`);
-  return {
-    png, clockBox: aircraftLayout(width, height).clockBox, width, height, audioGainDb: UTILITY_KINDS.aircraft.musicGainDb,
-    overlay: { fps: 1, draw: (at) => drawPlanes(tracker, view, { at, file: planesFile }) },
-  };
-}
-
 const pictureTurn = new Map(); // channel id -> index into Bing's list, so each track gets the next picture
 
 /** The next Bing picture for a channel, or null when none is available (the card paints its own background). */
@@ -452,7 +388,6 @@ export function warmUtility(channel) {
   if (u?.music && knownSet(u.music)) ensureSet(u.music);
   if (u?.kind === 'news') bingImages().catch(() => {});
   if (u?.kind === 'sports') ensureTeamIndex().catch(() => {});
-  if (u?.kind === 'aircraft' && u.center) satelliteMap(u, { dir: path.join(config.dataDir, 'aircraft') }).catch((e) => log.warn(`air traffic: ${e.message}`));
 }
 
 export const _test = { HOUR };
