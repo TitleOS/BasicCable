@@ -129,8 +129,8 @@ test('the overlay draws each plane with its path and label, counts what is in vi
   assert.equal(shown, 2);
   assert.match(svg, /A&lt;B&amp;C/);
   assert.match(svg, /AA0002/); // no callsign: the ICAO address
-  assert.match(svg, /12,300 ft ↑ · 250 kt/);
-  assert.match(svg, /800 ft ↓ · 90 kt/);
+  assert.match(svg, /12,300 ft <tspan[^>]*>↑<\/tspan> · 250 kt/); // the arrow in a font that has it
+  assert.match(svg, /800 ft <tspan[^>]*>↓<\/tspan> · 90 kt/);
   assert.match(svg, /1 aircraft · 1 helicopter in view/);
   assert.equal((svg.match(/<polyline/g) || []).length, 3); // every path is drawn (off the frame, it's clipped)
   assert.doesNotMatch(svg, /FAR1/);
