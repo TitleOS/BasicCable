@@ -376,7 +376,9 @@ test('Skip starts the next program now and moves the rest up, once per link', as
   const t0 = Date.now() - 10 * 60e3; // ten minutes into the first episode
   await buildChannel(ch.id, { now: t0 });
   const before = store.epgRange(ch.id, t0, t0 + 6 * HOUR);
-  const [cur, next, after] = before;
+  // The program on now: rounding can put a short filler ahead of it, depending on the time of day.
+  const i = before.findIndex((r) => r.start <= Date.now() && r.end > Date.now());
+  const [cur, next, after] = before.slice(i);
   assert.equal(await skipToNext(ch.id, next.id), null, 'a link for another program skips nothing');
 
   const at = Date.now();
@@ -391,7 +393,7 @@ test('Skip starts the next program now and moves the rest up, once per link', as
   assert.equal(moved.end - moved.start, next.end - next.start, 'and keeps its length');
   const shift = after.start - rows.find((r) => r.id === after.id).start;
   assert.ok(Math.abs(shift - (cur.end - at)) < 2000, 'everything after moves up by the time that was left');
-  assert.deepEqual(rows.slice(1, 6).map((r) => r.video_id), before.slice(1, 6).map((r) => r.video_id), 'same order');
+  assert.deepEqual(rows.slice(i + 1, i + 6).map((r) => r.video_id), before.slice(i + 1, i + 6).map((r) => r.video_id), 'same order');
   assertContiguous(rows);
 
   assert.equal(await skipToNext(ch.id, cur.id), null, 'the same link again (a player retrying) does nothing');
