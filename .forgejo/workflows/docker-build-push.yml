@@ -5,7 +5,8 @@
 # Failing tests stop the build. Trivy gates the push: any CRITICAL vulnerability with a known fix fails the job
 # before the image reaches the registry. HIGH findings are reported but don't block.
 #
-# runs-on: docker expects a runner with that label and access to a native dockerd (no DinD sidecar).
+# runs-on: docker expects a runner with that label and access to a native dockerd (no DinD sidecar). Both Trivy steps
+# use the trivy binary installed on the runner host (Drydock and Exocomp), not a container image.
 
 name: Build, Scan, and Push Docker Image
 
@@ -45,7 +46,7 @@ jobs:
       # before the Trivy gate so a blocked build still leaves an inventory to triage. Inventory only: it never fails the job.
       - name: Generate SBOM (CycloneDX)
         run: |
-          docker run --rm             -v /var/run/docker.sock:/var/run/docker.sock             -v trivy-cache:/root/.cache/             -v "$PWD":/out             aquasec/trivy:latest image             --format cyclonedx             --output /out/basiccable-${{ steps.vars.outputs.sha_short }}.cdx.json             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.sha_short }}
+          trivy image             --format cyclonedx             --output basiccable-${{ steps.vars.outputs.sha_short }}.cdx.json             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.sha_short }}
 
       - name: Upload SBOM
         uses: https://code.forgejo.org/actions/upload-artifact@v3
@@ -55,7 +56,7 @@ jobs:
 
       - name: Scan image with Trivy
         run: |
-          docker run --rm             -v /var/run/docker.sock:/var/run/docker.sock             -v trivy-cache:/root/.cache/             aquasec/trivy:latest image             --severity CRITICAL             --ignore-unfixed             --exit-code 1             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.sha_short }}
+          trivy image             --severity CRITICAL             --ignore-unfixed             --exit-code 1             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.sha_short }}
 
       - name: Push image
         run: |
