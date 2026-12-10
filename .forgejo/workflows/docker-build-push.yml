@@ -41,6 +41,18 @@ jobs:
         run: |
           DOCKER_BUILDKIT=1 docker build --pull             --build-arg APT_DAY=${{ steps.vars.outputs.apt_day }}             -t ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.sha_short }}             -t ${{ steps.vars.outputs.image }}:latest             .
 
+      # CycloneDX SBOM of the exact image just built, written into the workspace and kept as a run artifact. Generated
+      # before the Trivy gate so a blocked build still leaves an inventory to triage. Inventory only: it never fails the job.
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          docker run --rm             -v /var/run/docker.sock:/var/run/docker.sock             -v trivy-cache:/root/.cache/             -v "$PWD":/out             aquasec/trivy:latest image             --format cyclonedx             --output /out/basiccable-${{ steps.vars.outputs.sha_short }}.cdx.json             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.sha_short }}
+
+      - name: Upload SBOM
+        uses: https://code.forgejo.org/actions/upload-artifact@v3
+        with:
+          name: sbom-${{ steps.vars.outputs.sha_short }}
+          path: basiccable-${{ steps.vars.outputs.sha_short }}.cdx.json
+
       - name: Scan image with Trivy
         run: |
           docker run --rm             -v /var/run/docker.sock:/var/run/docker.sock             -v trivy-cache:/root/.cache/             aquasec/trivy:latest image             --severity CRITICAL             --ignore-unfixed             --exit-code 1             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.sha_short }}
