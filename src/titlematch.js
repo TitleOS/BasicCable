@@ -5,6 +5,8 @@
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|ts|m2ts|webm|mov|wmv)$/i;
 // Where the title part of a release name ends: episode numbers, quality and source tags.
 const STOP = /^(?:s\d{1,2}(?:e\d{1,3})*|\d{1,2}x\d{2,3}|seasons?|complete|episodes?|\d{3,4}[pi]|4k|uhd|bluray|bdrip|brrip|hdrip|webrip|webdl|web|hdtv|dvdrip|dvd|remux|[xh]26[45]|hevc|avc|proper|repack|multi|dual)$/i;
+/** A word that is a quality or source tag, not part of a title. */
+export const RELEASE_TAG = STOP;
 const YEAR = /^(19\d{2}|20\d{2})$/;
 
 /** Lower case, no accents or punctuation, "&" as "and", no leading "the". */

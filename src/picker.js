@@ -3,6 +3,7 @@ import { log } from './config.js';
 import { fetchJson, cachedMeta } from './metadata.js';
 import { normalizeTitle, namesOtherTitle, yearRange } from './titlematch.js';
 import { broadcastId } from './seasons.js';
+import { titledEpisodes, matchFile, isSameEpisode } from './episodematch.js';
 
 export const RESOLUTIONS = [2160, 1440, 1080, 720, 576, 480];
 
@@ -172,6 +173,61 @@ function ownTitle(item) {
   return { id, names, years: yearRange(meta?.releaseInfo) };
 }
 
+const MAX_HOPS = 3; // other episode numbers tried when a release counts differently
+
+/**
+ * Drop files that name another episode of the show, and look for the right one under the number its release
+ * gives it: a file named after episode 1 where 2 was asked for is one behind, so ask for 3. That lookup is only
+ * made when the release that would have been picked is one of them. `rank` is rankStreams for this channel.
+ * Returns { streams, wrong, moved, failed }: what to use, how many were dropped, how many were found under
+ * another number, and whether a lookup failed.
+ */
+async function checkEpisode(streams, item, addons, rank) {
+  const same = { streams, wrong: 0, moved: 0, failed: false };
+  if (item.type !== 'series') return same;
+  const id = item.meta_id || String(item.video_id).split(':')[0];
+  const episodes = titledEpisodes(cachedMeta('series', id)?.videos);
+  const own = episodes.find((e) => e.id === item.video_id);
+  if (!own) return same;
+
+  const named = new Map(streams.map((s) => [s, matchFile(s, own, episodes)]));
+  const is = (s, match) => named.get(s).match === match;
+  let wrong = streams.filter((s) => is(s, 'other'));
+  if (!wrong.length) return same;
+  let kept = streams.filter((s) => !is(s, 'other'));
+  const out = { streams: kept, wrong: wrong.length, moved: 0, failed: false };
+  const first = rank(streams)[0];
+  if (!first || !is(first.stream, 'other')) return out;
+
+  const moved = [];
+  const tried = new Set([own.episode]);
+  let at = own.episode;
+  for (let hop = 0; hop < MAX_HOPS; hop++) {
+    const lead = rank(wrong)[0];
+    if (!lead || (first.preferred && !lead.preferred)) break;
+    const names = matchFile(lead.stream, own, episodes).episode;
+    at += own.episode - names.episode;
+    if (names.season !== own.season || at < 1 || tried.has(at)) break;
+    tried.add(at);
+    const answers = await Promise.allSettled(addons.map((a) => fetchStreams(a, item.type, `${id}:${own.season}:${at}`)));
+    out.failed ||= answers.some((r) => r.status === 'rejected');
+    const there = answers.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+    const right = there.filter((s) => isSameEpisode(matchFile(s, own, episodes), own));
+    moved.push(...right);
+    if (rank(right).some((c) => c.preferred || !first.preferred)) break;
+    wrong = there.filter((s) => matchFile(s, own, episodes).match === 'other');
+  }
+
+  // A release without a title in its name can't be trusted where its kind counts differently: the preferred ones,
+  // or all of them when most of those with a title do. Kept only if there's nothing better.
+  const mostWrong = moved.length > 0 && out.wrong > streams.filter((s) => is(s, 'own')).length;
+  const untitled = new Set(rank(kept).filter((c) => (mostWrong || (first.preferred && c.preferred)) && is(c.stream, 'unknown')).map((c) => c.stream));
+  const sure = kept.filter((s) => !untitled.has(s));
+  if (rank([...moved, ...sure]).length) kept = sure;
+  // The files found elsewhere first: among equals, the addon's order decides.
+  return { ...out, streams: [...moved, ...kept], moved: moved.length };
+}
+
 const cache = new Map(); // `${channelId}|${video_id}` -> { at, candidates }
 const CACHE_MS = 2 * 3600 * 1000;
 
@@ -195,7 +251,7 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   if (results.every((r) => r.status === 'rejected')) {
     throw new Error(`No stream addon answered for ${item.video_id}: ${results[0].reason?.message || 'unknown error'}`);
   }
-  const streams = [];
+  let streams = [];
   results.forEach((r, i) => {
     if (r.status === 'fulfilled') streams.push(...r.value);
     else log.warn(`stream addon #${i + 1} failed for ${item.video_id}: ${r.reason?.message}`);
@@ -210,18 +266,29 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
     }
   }
   const settings = store.getSettings();
-  const candidates = rankStreams(streams, channel, settings.preferKeywords || [], settings.blockKeywords || []);
+  const rank = (list) => rankStreams(list, channel, settings.preferKeywords || [], settings.blockKeywords || []);
+  const found = streams.length + otherTitle;
+  // Releases don't always number episodes as the guide does (The Office "Superfan" season 5). A season numbered
+  // by year was already matched by title.
+  const checked = alt ? { streams, wrong: 0, moved: 0, failed: false } : await checkEpisode(streams, item, addons, rank);
+  streams = checked.streams;
+  const candidates = rank(streams);
   const failed = results.filter((r) => r.status === 'rejected').length;
-  log.info(`streams for ${item.video_id}${alt ? ` (asked as ${alt.split(':').slice(1).join(':')})` : ''}: ${streams.length + otherTitle} found, ${candidates.length} playable` +
+  log.info(`streams for ${item.video_id}${alt ? ` (asked as ${alt.split(':').slice(1).join(':')})` : ''}: ${found} found, ${candidates.length} playable` +
     (otherTitle ? `, ${otherTitle} for another title` : '') +
+    (checked.wrong ? `, ${checked.wrong} of another episode` : '') +
+    (checked.moved ? `, ${checked.moved} found under another number` : '') +
     (candidates[0] ? `, best ${candidates[0].resolution || '?'}p` : '') + (failed ? ` (${failed} addon${failed > 1 ? 's' : ''} failed)` : ''));
   // An addon down and nothing usable from the rest is an outage, not "this title can't be played": retry later
   // rather than skip it. (One rate-limited addon once got a whole 4K movie channel marked unplayable.)
   if (failed && !candidates.length) {
     throw new Error(`${failed} of ${addons.length} stream addons failed for ${item.video_id} and the rest had nothing playable; trying again later`);
   }
+  if (checked.failed && !candidates.length) {
+    throw new Error(`Looking up ${item.video_id} under its release's own number failed; trying again later`);
+  }
   // A partial answer isn't kept for long: the addon that failed may have had the best release.
-  if (!failed) cache.set(key, { at: Date.now(), candidates });
+  if (!failed && !checked.failed) cache.set(key, { at: Date.now(), candidates });
   return candidates;
 }
 
