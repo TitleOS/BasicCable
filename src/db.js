@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { config } from './config.js';
+import { Worker } from 'node:worker_threads';
+import { config, log } from './config.js';
 
 const DEFAULT_SETTINGS = {
   // Stremio stream addons configured with your debrid service.
@@ -159,12 +160,47 @@ function hydrate(row) {
   return out;
 }
 
-class Store {
-  constructor(file) {
+export class Store {
+  constructor(file, { checkpointMs = 30000 } = {}) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    // Saving waits for the disk only when the write-ahead log is copied into the database, not on every change.
+    // In WAL mode that keeps the database intact; a power cut can lose the last few seconds of changes.
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
+    this.startCheckpointer(file, checkpointMs);
+  }
+
+  /**
+   * Copy the write-ahead log into the database on a thread of its own, every `everyMs`: that is the one write
+   * that waits for the disk, and on a busy disk it takes seconds. If the thread fails, the main thread does it
+   * again as SQLite normally would (every 1000 pages).
+   */
+  startCheckpointer(file, everyMs) {
+    this.checkpoints = 0;
+    let worker;
+    try {
+      worker = new Worker(new URL('./checkpointer.js', import.meta.url), { workerData: { file, everyMs } });
+    } catch (e) {
+      log.warn(`database: background checkpoints unavailable (${e.message}); checkpointing as usual`);
+      return;
+    }
+    this.db.exec('PRAGMA wal_autocheckpoint = 0');
+    let warned = false;
+    worker.on('message', (m) => {
+      if (m.ok) { this.checkpoints++; warned = false; return; }
+      if (!warned) log.warn(`database: background checkpoint failed: ${m.error}`);
+      warned = true;
+    });
+    const fallBack = (why) => {
+      log.warn(`database: background checkpoints stopped (${why}); checkpointing as usual`);
+      try { this.db.exec('PRAGMA wal_autocheckpoint = 1000'); } catch { /* closed */ }
+    };
+    worker.on('error', (e) => fallBack(e.message));
+    worker.on('exit', (code) => { if (code) fallBack(`exit ${code}`); });
+    // After the listeners: adding a 'message' listener holds the process open again.
+    worker.unref();
+    this.checkpointer = worker;
   }
 
   all(sql, ...params) { return this.db.prepare(sql).all(...params).map(hydrate); }
