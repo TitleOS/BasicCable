@@ -3,7 +3,7 @@
 
 import { store } from './db.js';
 import { log } from './config.js';
-import { findStreams, forgetStream } from './picker.js';
+import { findStreams, forgetStream, probedResolution, reclassify } from './picker.js';
 import { probe } from './probe.js';
 import { subtitlePlan, isEnglish } from './subtitles.js';
 import { extendItem, replaceItem, retimeFrom, markUnplayable, isUnplayable, maxItemLength, itemLabel, contentMinutes } from './scheduler.js';
@@ -30,27 +30,46 @@ function fresh(entry) {
   return entry && Date.now() - entry.at < (entry.failed ? RETRY_MS : READY_MS);
 }
 
+const MAX_PROBES = 5; // releases probed for one program at most
+
 /**
  * The first candidate that probes, unless it has no English subtitles: then look a little further among
- * equally ranked releases for one that does, and keep the first if none has. Null when none plays.
+ * equally ranked releases for one that does, and keep the first if none has. A release whose file turns out to
+ * be another resolution than its name says is ranked again as what it is. Null when none plays.
  */
 export async function pickPlayable(candidates, item, channel, probeFn = probe) {
   const subs = channel.options?.subtitles || 'auto';
+  let queue = [...candidates];
+  const probed = new Map(); // url -> probe result
   let first = null;
   let looked = 0;
-  for (const cand of candidates.slice(0, 5)) {
-    if (first && (looked++ >= SUBTITLE_LOOKS || !sameTier(cand, first.cand))) break;
-    const info = await probeFn(cand.url, cand.headers);
+  while (queue.length) {
+    const cand = queue.shift();
+    if (first && (looked >= SUBTITLE_LOOKS || !sameTier(cand, first.cand))) break;
+    let info = probed.get(cand.url);
     if (!info) {
-      log.info(`channel ${channel.number}: stream did not probe, trying next (${cand.label.slice(0, 80)})`);
-      forgetStream(item, channel, cand.url);
-      continue;
+      if (probed.size >= MAX_PROBES) break;
+      info = await probeFn(cand.url, cand.headers);
+      if (!info) {
+        log.info(`channel ${channel.number}: stream did not probe, trying next (${cand.label.slice(0, 80)})`);
+        forgetStream(item, channel, cand.url);
+        continue;
+      }
+      if (info.duration && info.duration < 90 && item.end - item.start > 5 * 60000) {
+        // Debrid "downloading" placeholder clips are short; skip them.
+        forgetStream(item, channel, cand.url);
+        continue;
+      }
+      probed.set(cand.url, info);
+      const real = probedResolution(info.video);
+      if (real && cand.resolution && real !== cand.resolution) {
+        log.info(`channel ${channel.number}: ${itemLabel(item)}: a release named ${cand.resolution}p is ${real}p; ranked as ${real}p ` +
+          `(${cand.label.slice(0, 80)})`);
+        queue = reclassify(item, channel, cand, real, [cand, ...queue]);
+        continue;
+      }
     }
-    if (info.duration && info.duration < 90 && item.end - item.start > 5 * 60000) {
-      // Debrid "downloading" placeholder clips are short; skip them.
-      forgetStream(item, channel, cand.url);
-      continue;
-    }
+    if (first) looked++;
     const prepared = { at: Date.now(), cand, info };
     // Only a track tagged English counts: an unlabelled one in, say, a Russian release is likely Russian.
     const plan = subs !== 'off' && subtitlePlan(info.subtitles, subs);

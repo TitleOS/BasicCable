@@ -67,3 +67,29 @@ test('releases that fail to probe are skipped as before', async () => {
   assert.equal(got.cand.url, 'b');
   assert.equal(await pickPlayable([cand('x', [1, 0, 0, 0, 0, 0])], item, channel, p.fn), null);
 });
+
+test('a release whose file is another resolution than its name says is ranked as what it is', async () => {
+  const { probedResolution } = await import('../src/picker.js');
+  assert.equal(probedResolution({ width: 1920, height: 800 }), 1080, 'letterboxed');
+  assert.equal(probedResolution({ width: 1440, height: 1080 }), 1080, '4:3');
+  assert.equal(probedResolution({ width: 3840, height: 1608 }), 2160);
+  assert.equal(probedResolution({ width: 720, height: 576 }), 576);
+  assert.equal(probedResolution(undefined), null);
+
+  // A 4K channel: "Disney 4K to 1080-FHD" ranks first as 4K, but its file is 1080p. The real 4K release behind it
+  // wins, and among 1080p releases it goes behind the correctly named ones.
+  const uhd = { ...channel, resolution: 2160, options: { subtitles: 'off' } };
+  const r = (name, resolution, rank, order) => ({ url: name, label: name, resolution, score: [1, rank, 0, 0, 0, order] });
+  const sizes = { fake4k: [1920, 1080], real4k: [3840, 2160], web: [1920, 1080] };
+  const asked = [];
+  const fn = async (url) => { asked.push(url); return { duration: 1500, subtitles: [], video: { width: sizes[url][0], height: sizes[url][1] } }; };
+  let got = await pickPlayable([r('fake4k', 2160, 0, 0), r('real4k', 2160, 0, 1), r('web', 1080, 2, 2)], item, uhd, fn);
+  assert.equal(got.cand.url, 'real4k');
+  asked.length = 0;
+  got = await pickPlayable([r('fake4k', 2160, 0, 0), r('web', 1080, 2, 1)], item, uhd, fn);
+  assert.equal(got.cand.url, 'web', 'though the addon listed it first');
+  assert.deepEqual(asked, ['fake4k', 'web']);
+  got = await pickPlayable([r('fake4k', 2160, 0, 0)], item, uhd, fn);
+  assert.equal(got.cand.url, 'fake4k', 'still played when nothing else is there');
+  assert.equal(got.cand.resolution, 1080);
+});

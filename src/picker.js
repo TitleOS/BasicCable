@@ -297,6 +297,33 @@ export function clearStreams(channelId = null) {
   for (const key of cache.keys()) if (channelId == null || key.startsWith(`${channelId}|`)) cache.delete(key);
 }
 
+/** The resolution tier of a probed video track: 1920x800 and 1440x1080 are both 1080p. Null without one. */
+export function probedResolution(video) {
+  const w = Math.max(Number(video?.width) || 0, (Number(video?.height) || 0) * 16 / 9);
+  if (!w) return null;
+  return w >= 3200 ? 2160 : w >= 2200 ? 1440 : w >= 1600 ? 1080 : w >= 1100 ? 720 : w >= 900 ? 576 : 480;
+}
+
+/**
+ * A release turned out to be another resolution than its name says ("Disney 4K to 1080-FHD" is 1080p): rank it
+ * as what it is, behind correctly named releases of the same rank, here and in the cached list for this item. Returns the candidates in their new order.
+ */
+export function reclassify(item, channel, cand, resolution, candidates) {
+  const order = resolutionOrder(channel.resolution || 1080, channel.fallback);
+  cand.resolution = resolution;
+  cand.score = [...cand.score];
+  cand.score[1] = order.indexOf(resolution);
+  // Its name was wrong: among equals, releases that describe themselves correctly go first.
+  cand.score[5] = 1e6 + cand.score[5];
+  const byScore = (a, b) => {
+    for (let k = 0; k < a.score.length; k++) if (a.score[k] !== b.score[k]) return a.score[k] - b.score[k];
+    return 0;
+  };
+  const hit = cache.get(`${channel.id}|${channel.resolution}|${item.video_id}`);
+  hit?.candidates.sort(byScore);
+  return [...candidates].sort(byScore);
+}
+
 export function forgetStream(item, channel, url) {
   const key = `${channel.id}|${channel.resolution}|${item.video_id}`;
   const hit = cache.get(key);
