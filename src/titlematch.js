@@ -39,11 +39,15 @@ export function parseReleaseTitle(text) {
   return name ? { name, year } : null;
 }
 
-/** The release name to judge a stream by: its file name when it has one, else the first line that names a file, else the torrent name. */
-export function streamReleaseTitle(stream) {
+/** The names to judge a stream by, best first: its file name when it has one, then lines that name a file, then the torrent name. */
+function releaseNames(stream) {
   const lines = [stream.title, stream.description].filter(Boolean).join('\n').split('\n').map((l) => l.trim()).filter(Boolean);
-  const order = [stream.behaviorHints?.filename, ...lines.filter((l) => VIDEO_EXT.test(l)), lines[0]].filter(Boolean);
-  for (const text of order) {
+  return [stream.behaviorHints?.filename, ...lines.filter((l) => VIDEO_EXT.test(l)), lines[0]].filter(Boolean);
+}
+
+/** The title a stream's release names, from the first of its names that has one. */
+export function streamReleaseTitle(stream) {
+  for (const text of releaseNames(stream)) {
     const t = parseReleaseTitle(text);
     if (t) return t;
   }
@@ -75,4 +79,70 @@ export function namesOtherTitle(stream, own, known) {
     return rt.year < own.years[0] - 1 || rt.year > own.years[1];
   }
   return elsewhere;
+}
+
+// Words that may follow a title without making it another one: the US version, and editions of the same thing.
+const SAME_TITLE = /^(?:us|usa|extended|uncut|unrated|uncensored|directors|theatrical|final|special|collectors|anniversary|edition|cut|version|remastered|restored|imax|hdr|sdr|hd)$/;
+const EPISODE_TAG = /^(?:s\d|\d{1,2}x\d|season|episode)/;
+
+/** How many of `words` spell out `name`, spacing aside ("stargate sg1" is "stargate sg 1"); 0 when they don't. */
+function wordsOfTitle(words, name) {
+  const want = name.replace(/ /g, '');
+  let got = '';
+  for (let i = 0; i < words.length && got.length < want.length; i++) {
+    got += words[i];
+    if (got === want) return i + 1;
+  }
+  return 0;
+}
+
+/**
+ * Does a release name open with one of the title's names, and go on with a year, an edition or a release tag?
+ * Null when it doesn't, else { year }: the year that follows the title, or null without one.
+ */
+function opensWithTitle(text, own, editions) {
+  const words = normalizeTitle(String(text).trim().replace(VIDEO_EXT, '')
+    .replace(/^[^\p{L}\p{N}([]+/u, '')
+    .replace(/^(?:\[[^\]]*\]\s*)+/, '')
+    .replace(/^www\.\S+[\s-]*/i, '') // "www.site.org - Title"
+    // Brackets after the title hold its year or country, or another name for it.
+    .replace(/[([]([^)\]]*)[)\]]/g, (_, t) => (/^\s*(?:(?:19|20)\d{2}\b.*|usa?)\s*$/i.test(t) ? ` ${t} ` : ' ')))
+    .replace(/\bu s\b/g, 'us').split(' ').filter(Boolean);
+  for (const name of own.names) {
+    const n = wordsOfTitle(words, name);
+    let i = n;
+    while (n && i < words.length && (SAME_TITLE.test(words[i]) || editions.has(words[i]))) i++;
+    if (!n) continue;
+    if (YEAR.test(words[i])) {
+      // Two years in a row, or one still to come: the first belongs to a longer title ("Blade Runner 2049").
+      if (!YEAR.test(words[i + 1]) && Number(words[i]) <= new Date().getFullYear() + 1) return { year: Number(words[i]) };
+    } else if (i === words.length || (STOP.test(words[i]) && (own.type !== 'movie' || !EPISODE_TAG.test(words[i])))) {
+      return { year: null }; // "Star Wars Episode VII" isn't the film "Star Wars"
+    }
+  }
+  return null;
+}
+
+/**
+ * Which of these streams clearly name this title: "The.Office.US.S01E01" does for The Office, but not
+ * "The.Middleman.S01E05" for The Middle, nor a name in another language, an abbreviation or no name at all.
+ * One with another year is a namesake, but only if some release has the year we expect: ours can be wrong (the year
+ * of a film's US release, say).
+ * own: { type, names: [normalized names], years: [start, end] | null }; editions: more words that may follow the title.
+ */
+export function namedAfter(streams, own, editions = []) {
+  const extra = new Set(editions.flatMap((w) => normalizeTitle(w).split(' ')));
+  const named = new Map(); // stream -> year or null
+  for (const s of streams) {
+    for (const text of releaseNames(s)) {
+      const hit = opensWithTitle(text, own, extra);
+      if (hit) named.set(s, hit.year);
+      if (hit || parseReleaseTitle(text)) break; // the first name that says anything decides
+    }
+  }
+  const fits = (year) => !!own.years && year >= own.years[0] - 1 && year <= own.years[1] + 1;
+  if ([...named.values()].some((y) => y != null && fits(y))) {
+    for (const [s, y] of named) if (y != null && !fits(y)) named.delete(s);
+  }
+  return new Set(named.keys());
 }

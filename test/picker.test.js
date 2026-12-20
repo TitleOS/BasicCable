@@ -195,3 +195,17 @@ test('findStreams drops releases that name another title the server plays', asyn
     store.deleteChannel(ch.id);
   }
 });
+
+test('rankStreams puts releases named after the title ahead of the rest, at any resolution', () => {
+  const list = [
+    s('[TB⚡] Comet 2160p', 'The.Middleman.S01E05.2160p.mkv'),
+    s('[TB⚡] Comet 1080p', 'The.Middleman.S01E05.1080p.mkv'),
+    s('[TB⚡] Comet 720p', 'The.Middle.S01E05.720p.mkv'),
+  ];
+  const own = { type: 'series', names: ['middle'], years: [2009, 2018] };
+  const order = (streams, prefer = []) => rankStreams(streams, { resolution: 1080, options: {} }, prefer, [], own).map((r) => r.stream.title);
+  assert.deepEqual(order(list), ['The.Middle.S01E05.720p.mkv', 'The.Middleman.S01E05.1080p.mkv', 'The.Middleman.S01E05.2160p.mkv']);
+  assert.equal(order(list.slice(0, 2)).length, 2, 'the others stay as a fallback');
+  assert.equal(order([...list, s('[TB⚡] Comet 480p', 'TM.Superfan.S01E05.480p.mkv')], ['Superfan'])[0], 'TM.Superfan.S01E05.480p.mkv', 'preferred words still win');
+  assert.equal(rankStreams(list, { resolution: 1080, options: {} })[0].stream.title, 'The.Middleman.S01E05.1080p.mkv', 'no title given: as before');
+});

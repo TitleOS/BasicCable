@@ -17,9 +17,9 @@ const RETRY_MS = 5 * 60 * 1000; // after finding nothing playable, wait before a
 const FIT_TOLERANCE_MS = 5000; // guide slots within this of the real length are left alone
 const SUBTITLE_LOOKS = 2; // more releases probed when the first one has no English subtitles
 
-// Releases the ranking puts on a par: same preferred words, resolution, HDR and debrid-cached flag (only the
+// Releases the ranking puts on a par: same preferred words, title match, resolution, HDR and debrid-cached flag (only the
 // addon's order differs). An uncached release is never probed just for its subtitles: that can start a download.
-const sameTier = (a, b) => a.score.slice(0, 5).every((v, k) => v === b.score[k]);
+const sameTier = (a, b) => a.score.slice(0, 6).every((v, k) => v === b.score[k]);
 
 const ready = new Map(); // `${channelId}|${video_id}` -> { at, cand, info } or { at, failed: true }
 const inflight = new Map(); // same key -> Promise while a lookup is running

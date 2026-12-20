@@ -1,7 +1,7 @@
 import { store } from './db.js';
 import { log } from './config.js';
 import { fetchJson, cachedMeta } from './metadata.js';
-import { normalizeTitle, namesOtherTitle, yearRange } from './titlematch.js';
+import { normalizeTitle, namesOtherTitle, namedAfter, yearRange } from './titlematch.js';
 import { broadcastId } from './seasons.js';
 import { titledEpisodes, matchFile, isSameEpisode } from './episodematch.js';
 
@@ -85,14 +85,18 @@ function hdrRank(hdr, opts, avoidDV) {
  * `prefer` lists words (e.g. "Superfan") that put a release ahead of everything else, resolution included;
  * among preferred releases the usual resolution rules still apply. `block` lists release words (e.g. "YIFY")
  * that are never used, on any channel. HDR preferences only reorder releases of the same resolution.
+ * `own` is the title wanted (see ownTitle): releases that clearly name it go ahead of those that don't, at any
+ * resolution, so "The Middleman" only airs as The Middle when nothing better plays.
  */
-export function rankStreams(streams, channel, prefer = [], block = []) {
+export function rankStreams(streams, channel, prefer = [], block = [], own = null) {
   const order = resolutionOrder(channel.resolution || 1080, channel.fallback);
   const opts = channel.options || {};
   const exclude = (opts.excludeKeywords || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
   const blocked = block.map((k) => String(k).trim()).filter(Boolean).map(wordMatcher);
   const avoidDV = opts.avoidDolbyVision !== false;
   const preferred = prefer.map((k) => String(k).trim().toLowerCase()).filter(Boolean);
+
+  const named = own && namedAfter(streams, own, prefer);
 
   const out = [];
   streams.forEach((s, i) => {
@@ -119,7 +123,7 @@ export function rankStreams(streams, channel, prefer = [], block = []) {
       addon: s._addon,
       preferred: isPreferred,
       hdr,
-      score: [isPreferred ? 0 : 1, rank, hdrRank(hdr, opts, avoidDV), avoidDV && dv ? 1 : 0, CACHED.test(text) ? 0 : 1, i],
+      score: [isPreferred ? 0 : 1, !named || named.has(s) ? 0 : 1, rank, hdrRank(hdr, opts, avoidDV), avoidDV && dv ? 1 : 0, CACHED.test(text) ? 0 : 1, i],
     });
   });
   out.sort((a, b) => {
@@ -170,7 +174,7 @@ function ownTitle(item) {
   const id = item.meta_id || String(item.video_id).split(':')[0];
   const meta = cachedMeta(item.type, id);
   const names = [...new Set([item.title, meta?.name].filter(Boolean).map(normalizeTitle).filter(Boolean))];
-  return { id, names, years: yearRange(meta?.releaseInfo) };
+  return { id, type: item.type, names, years: yearRange(meta?.releaseInfo) };
 }
 
 const MAX_HOPS = 3; // other episode numbers tried when a release counts differently
@@ -258,15 +262,15 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   });
   // Addons sometimes answer with a sibling title's files (The Clone Wars for the 2003 Clone Wars).
   let otherTitle = 0;
-  if (item.title) {
-    const own = ownTitle(item);
+  const own = item.title ? ownTitle(item) : null;
+  if (own) {
     const titles = knownTitles();
     for (let i = streams.length - 1; i >= 0; i--) {
       if (namesOtherTitle(streams[i], own, titles)) { streams.splice(i, 1); otherTitle++; }
     }
   }
   const settings = store.getSettings();
-  const rank = (list) => rankStreams(list, channel, settings.preferKeywords || [], settings.blockKeywords || []);
+  const rank = (list) => rankStreams(list, channel, settings.preferKeywords || [], settings.blockKeywords || [], own);
   const found = streams.length + otherTitle;
   // Releases don't always number episodes as the guide does (The Office "Superfan" season 5). A season numbered
   // by year was already matched by title.
@@ -312,9 +316,9 @@ export function reclassify(item, channel, cand, resolution, candidates) {
   const order = resolutionOrder(channel.resolution || 1080, channel.fallback);
   cand.resolution = resolution;
   cand.score = [...cand.score];
-  cand.score[1] = order.indexOf(resolution);
+  cand.score[2] = order.indexOf(resolution);
   // Its name was wrong: among equals, releases that describe themselves correctly go first.
-  cand.score[5] = 1e6 + cand.score[5];
+  cand.score[6] = 1e6 + cand.score[6];
   const byScore = (a, b) => {
     for (let k = 0; k < a.score.length; k++) if (a.score[k] !== b.score[k]) return a.score[k] - b.score[k];
     return 0;
