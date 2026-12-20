@@ -49,7 +49,7 @@ Stremio's stream protocol has no way to say "start 10 minutes in". Basic Cable d
 
 Much of the playout code is there to cope with debrid connections that slow down or drop:
 
-- Read-ahead: each watched channel reads up to 2 minutes ahead of real time, but a segment only appears in the playlist when the schedule reaches it. Viewers stay in step with the guide, and a slow read uses up the server's buffer instead of theirs. In testing, a 60-second stall didn't interrupt playback: the buffer went from 119 to 94 seconds and was full again 15 seconds later. If a debrid host stops responding, ffmpeg reconnects after 20 seconds, and if no video arrives for 45 seconds the stream restarts from the last second delivered.
+- Read-ahead: each watched channel reads up to 2 minutes ahead of real time (change it with [**Buffer**](#buffer-length) in Settings), but a segment only appears in the playlist when the schedule reaches it. Viewers stay in step with the guide, and a slow read uses up the server's buffer instead of theirs. In testing, a 60-second stall didn't interrupt playback: the buffer went from 119 to 94 seconds and was full again 15 seconds later. If a debrid host stops responding, ffmpeg reconnects after 20 seconds, and if no video arrives for 45 seconds the stream restarts from the last second delivered.
 - Player buffer: the playlist runs 30 seconds ahead of live, counted from when the channel's first video exists, which gives a player about 30 seconds of its own buffer when it tunes in. At 18 seconds, players stalled a few times in their first minutes. The playlist lists at least 60 seconds of video (and at least 10 segments), and segment files stay 30 seconds longer, which lets a player that stalls carry on where it was instead of erroring and jumping ahead. Both are counted in seconds because re-encoded video comes in 2-second segments: counted in segments, the playlist shrank to 20 seconds there, and a player a few seconds behind found its next segment deleted and reopened the channel.
 - Between programs: if the next program's stream isn't ready yet, short "Up next" filler segments keep the playlist moving. Without them, players give up and return to their menus.
 - Timestamps: each program's timestamps continue from the previous one, because some players ignore discontinuity markers (mpv, which Stremio desktop uses) and would otherwise see time jump backwards.
@@ -101,8 +101,8 @@ The desktop, Android and Android TV apps accept plain `http://` LAN addresses. *
 | `ADMIN_PASSWORD` | *(none)* | Protects the web UI, its API and the MCP server with HTTP basic auth (any user name). Set one; see [Security](#security). The addon, live and playlist endpoints stay open because Stremio and IPTV apps can't log in. |
 | `DATA_DIR` | `/data` | SQLite database. |
 | `HLS_DIR` | `/tmp/basiccable-hls` | Live segments and the read-ahead buffer. Put it on a tmpfs (RAM); see [Keeping segments in RAM](#keeping-segments-in-ram). |
-| `READ_AHEAD_SECONDS` | `120` | How far ahead of real time each watched channel reads. `0` turns read-ahead off. |
-| `READ_AHEAD_MB` | `300` | Per-channel cap on the read-ahead buffer. It also never uses more than a quarter of the free space in `HLS_DIR`, which limits how far ahead a 4K remux reads. |
+| `READ_AHEAD_SECONDS` | `120` | Starting value of the **Buffer** setting: how many seconds ahead of real time each watched channel reads. Once Settings has been saved, the value there is used. |
+| `READ_AHEAD_MB` | | Per-channel cap on the read-ahead buffer. Unset, it is 300 MB for a buffer of up to 120 seconds and none for a longer one. A channel never uses more than a quarter of the free space in `HLS_DIR` either way. |
 | `GUIDE_HOURS` | `48` | How far ahead the guide is planned. |
 | `IDLE_SECONDS` | `60` | How long a channel keeps running after its last viewer leaves. |
 | `TRUST_PROXY` | *(off)* | Set to `1` behind your own reverse proxy to read viewer IPs from `X-Forwarded-For`, and the public address from `X-Forwarded-Host` and `X-Forwarded-Proto`. Otherwise every viewer appears to be the proxy. Leave it off when nothing sits in front of Basic Cable. |
@@ -309,6 +309,14 @@ Each watched channel keeps its read-ahead buffer and its last minute of publishe
 - Portainer stack: paste the compose file under **Stacks → Add stack** to get the tmpfs mount.
 
 Size it for the number of channels you'll watch at once. If it fills up, the read-ahead shrinks rather than failing.
+
+### Buffer length
+
+**Settings → Buffer (seconds)** sets how far ahead each watched channel reads, 120 by default. Enter any number of seconds; 0 turns the buffer off. A longer one rides out longer stalls, at the cost of space in `HLS_DIR` and of downloading video that is thrown away if you change channels.
+
+- A channel can use at most a quarter of the free space, so a long buffer needs a bigger `HLS_DIR`. With 2 GB, that's about 9 minutes of 1080p at 8 Mbps, but under 3 minutes of 4K at 25 Mbps. The Settings page shows what fits, and the log says when a program's buffer is cut to its share.
+- A new value applies from the next program, or when the channel is tuned in again.
+- The weather, news and sports channels buffer 2 minutes at most. They are drawn on the server, and a longer buffer would only make their scores and forecasts older.
 
 ## Fast tune-in
 

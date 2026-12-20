@@ -461,7 +461,7 @@ function registerTools(server) {
 
   server.registerTool('basiccable_get_settings', {
     title: 'Get settings',
-    description: 'Server settings: stream addons (debrid keys hidden unless reveal_addon_urls is true), metadata addon, timezone, preferred release words, prefetch lead time, per-device stream cap, default resolution.',
+    description: 'Server settings: stream addons (debrid keys hidden unless reveal_addon_urls is true), metadata addon, timezone, preferred release words, prefetch lead time, buffer length, per-device stream cap, default resolution.',
     inputSchema: z.object({ reveal_addon_urls: z.boolean().default(false).describe('Show full addon URLs, including the debrid key inside them') }),
     annotations: RO,
   }, async ({ reveal_addon_urls }) => {
@@ -474,6 +474,7 @@ function registerTools(server) {
       `Preferred release words: ${(s.preferKeywords || []).join(', ') || '(none)'}`,
       `Blocked release words: ${(s.blockKeywords || []).join(', ') || '(none)'} (CAM/telesync/TVSYNC always skipped)`,
       `Prepare streams ahead: ${s.prefetchMinutes} min${s.prefetchMinutes ? '' : ' (off)'}`,
+      `Buffer: ${s.bufferSeconds} s${s.bufferSeconds ? '' : ' (off)'}`,
       `One stream per viewer IP: ${s.oneStreamPerIp ? 'on' : 'off'}`,
       `Default resolution for new channels: ${s.defaultResolution}p`,
       `Public URL: ${s.publicUrl || '(from request)'}`,
@@ -810,12 +811,13 @@ function registerTools(server) {
 
   server.registerTool('basiccable_update_settings', {
     title: 'Update settings',
-    description: 'Change server settings: timezone, preferred release words (e.g. ["Superfan"]), blocked release words (e.g. ["YIFY"]), how many minutes ahead streams are prepared, the one-stream-per-device cap, default resolution for new channels, public URL, metadata addon.',
+    description: 'Change server settings: timezone, preferred release words (e.g. ["Superfan"]), blocked release words (e.g. ["YIFY"]), how many minutes ahead streams are prepared, how many seconds of video each watched channel buffers, the one-stream-per-device cap, default resolution for new channels, public URL, metadata addon.',
     inputSchema: z.object({
       timezone: z.string().optional().describe('IANA name, e.g. America/Chicago'),
       prefer_keywords: z.array(z.string()).optional().describe('Release-name words that win over everything else; [] clears'),
       block_keywords: z.array(z.string()).optional().describe('Release-name words (whole words) never used on any channel, e.g. ["YIFY","YTS"]; [] clears'),
       prefetch_minutes: z.number().int().min(0).max(60).optional().describe('Prepare streams this long before airtime; 0 turns it off'),
+      buffer_seconds: z.number().int().min(0).optional().describe('How far ahead of real time each watched channel reads, against slow debrid reads (120 by default, 0 = off). Limited by the space for segments; applies from the next program or tune-in'),
       one_stream_per_ip: z.boolean().optional(),
       default_resolution: z.union([z.number(), z.string()]).optional(),
       public_url: z.string().optional().describe('Address devices use to reach Basic Cable; "" = from the request'),
@@ -828,6 +830,7 @@ function registerTools(server) {
     if (a.prefer_keywords !== undefined) patch.preferKeywords = a.prefer_keywords;
     if (a.block_keywords !== undefined) patch.blockKeywords = a.block_keywords;
     if (a.prefetch_minutes !== undefined) patch.prefetchMinutes = a.prefetch_minutes;
+    if (a.buffer_seconds !== undefined) patch.bufferSeconds = a.buffer_seconds;
     if (a.one_stream_per_ip !== undefined) patch.oneStreamPerIp = a.one_stream_per_ip;
     if (a.default_resolution !== undefined) patch.defaultResolution = typeof a.default_resolution === 'number' ? a.default_resolution : parseResolution(a.default_resolution);
     if (a.public_url !== undefined) patch.publicUrl = a.public_url;

@@ -296,8 +296,11 @@ async function tick() {
   if (busy) return;
   busy = true;
   try {
-    const lead = Number(store.getSettings().prefetchMinutes ?? 10) * 60000;
+    const { prefetchMinutes, bufferSeconds } = store.getSettings();
+    let lead = Number(prefetchMinutes ?? 10) * 60000;
     if (lead <= 0) return;
+    // A watched channel reaches its next program a whole buffer early; leave the same time before that.
+    lead += Math.min(3600, Math.max(0, bufferSeconds - 120)) * 1000;
     const now = Date.now();
     for (const channel of store.listChannels().filter((c) => c.enabled && !c.options?.utility)) {
       // Upcoming programs only. What's on air is the runner's business: re-checking it here once cut a movie off

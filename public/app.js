@@ -859,7 +859,7 @@ function sportsSettings(u) {
 // ---------------------------------------------------------------- settings
 
 async function viewSettings() {
-  const s = await api('/api/settings');
+  const [s, info] = await Promise.all([api('/api/settings'), api('/api/info')]);
   const addons = h('textarea', { placeholder: 'https://addon.example/your-debrid-config/manifest.json' }, (s.streamAddons || []).join('\n'));
   const meta = h('input', { type: 'url', value: s.metaAddon, style: { width: '100%' } });
   const tz = h('input', { type: 'text', value: s.timezone, list: 'tzlist' });
@@ -870,6 +870,10 @@ async function viewSettings() {
   const prefer = h('input', { type: 'text', value: (s.preferKeywords || []).join(', '), placeholder: 'e.g. Superfan, Extended' });
   const block = h('input', { type: 'text', value: (s.blockKeywords || []).join(', '), placeholder: 'e.g. YIFY, YTS' });
   const prefetch = h('input', { type: 'number', min: 0, max: 60, value: s.prefetchMinutes ?? 10 });
+  const buffer = h('input', { type: 'number', min: 0, step: 1, value: s.bufferSeconds ?? 120 });
+  // How much fits: a channel may use a quarter of the free space for segments.
+  const space = info.bufferSpace;
+  const fits = (mbps) => { const secs = (space.perChannel * 8) / (mbps * 1e6); return secs < 120 ? `${Math.round(secs)} seconds` : `${Math.round(secs / 60)} minutes`; };
   const testOut = h('div', {});
   const test = (btn) => busy(btn, async () => {
     const urls = addons.value.split('\n').map((x) => x.trim()).filter(Boolean);
@@ -890,7 +894,7 @@ async function viewSettings() {
     }
   });
   const save = (btn) => busy(btn, async () => {
-    await api('/api/settings', { method: 'PUT', body: { streamAddons: addons.value, metaAddon: meta.value, timezone: tz.value, publicUrl: pub.value, defaultResolution: Number(res.value), oneStreamPerIp: oneStream.checked, preferKeywords: prefer.value, blockKeywords: block.value, prefetchMinutes: Number(prefetch.value) } });
+    await api('/api/settings', { method: 'PUT', body: { streamAddons: addons.value, metaAddon: meta.value, timezone: tz.value, publicUrl: pub.value, defaultResolution: Number(res.value), oneStreamPerIp: oneStream.checked, preferKeywords: prefer.value, blockKeywords: block.value, prefetchMinutes: Number(prefetch.value), bufferSeconds: buffer.value } });
     state.info = await api('/api/info');
     state.tz = state.info.timezone;
     toast('Settings saved');
@@ -919,7 +923,10 @@ async function viewSettings() {
         h('label', { class: 'field' }, 'Never use releases containing', block,
           h('span', { class: 'hint' }, 'Comma separated, whole words, every channel. CAM, telesync and TVSYNC releases are always skipped.')),
         h('label', { class: 'field' }, 'Prepare streams ahead (minutes)', prefetch,
-          h('span', { class: 'hint' }, 'Find, pick and check each program’s file this long before it airs, so tuning in starts right away. 0 turns it off.'))),
+          h('span', { class: 'hint' }, 'Find, pick and check each program’s file this long before it airs, so tuning in starts right away. 0 turns it off.')),
+        h('label', { class: 'field' }, 'Buffer (seconds)', buffer,
+          h('span', { class: 'hint' }, 'How far ahead each watched channel reads, so a slow debrid link doesn’t interrupt it. 120 is the default; 0 turns it off. Applies from the next program, or when a channel is tuned in again.',
+            space ? ` Right now there is room for about ${fits(8)} of 1080p (8 Mbps) or ${fits(25)} of 4K (25 Mbps) per channel; a longer buffer is cut to what fits.` : ''))),
       h('label', { class: 'check', style: { marginTop: '14px' } }, oneStream, 'One stream per viewer IP'),
       h('p', { class: 'hint' }, 'Each device watches one channel at a time. Switching channels releases the previous one right away, and stops it if nobody else is watching, instead of leaving it running for a minute.')),
     h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: (e) => save(e.currentTarget) }, 'Save settings')),

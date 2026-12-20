@@ -12,7 +12,7 @@ import { perBreak, clipsFor, pickBreak, readyFile } from './commercials.js';
 import { utilityOf, renderUtilityFrame } from './utilities.js';
 import { pickTrack, trackPath, trackLabel } from './music.js';
 
-// Read-ahead: ffmpeg reads up to READ_AHEAD_SECONDS ahead of real time, but each segment only appears in the
+// Read-ahead: ffmpeg reads up to the Buffer setting (2 minutes unless changed) ahead of real time, but each segment only appears in the
 // live playlist when its moment in the schedule arrives. Viewers stay on real time and in step with the guide,
 // while a slow or stalled debrid read drains the server's buffer instead of their screen.
 //
@@ -28,6 +28,8 @@ const WINDOW = 10; // the live playlist lists at least this many segments...
 const WINDOW_SECONDS = 60; // ...and at least this much video
 const KEEP_BEHIND_SECONDS = 30; // segment files kept behind the window, for a player running a little late
 const PREROLL_SECONDS = 30; // how far ahead of the live position segments are published
+const USUAL_BUFFER_SECONDS = 120;
+const USUAL_BUFFER_BYTES = 300 * 1048576; // the most a buffer of the usual length may take; a longer one goes by free space
 const EARLY_FAIL_SECONDS = 15; // ffmpeg dying before producing this much video means the file is the problem
 // A copied (not re-encoded) video can only be cut at its keyframes. Most files have one every 10s or less; some
 // rips go 30s+ without one, and segments that long make players stall. Past this, the video gets re-encoded.
@@ -175,16 +177,22 @@ export class ChannelRunner {
     return this.visible;
   }
 
-  /** How far ahead to read for a file: READ_AHEAD_SECONDS, less for high bitrates or a small HLS_DIR. */
-  leadTarget(info) {
-    if (config.readAheadSeconds <= 0) return 0; // read-ahead turned off
+  /**
+   * How far ahead to read for a file: the Buffer setting, less when a file's bitrate would take more than its
+   * share of HLS_DIR. `max` keeps it shorter still, for what goes stale in a buffer.
+   */
+  leadTarget(info, max = Infinity) {
+    const wanted = store.getSettings().bufferSeconds;
+    if (!(wanted > 0)) return 0; // turned off
     const bitrate = info?.bitrate || 10e6;
-    let bytes = config.readAheadMB * 1048576;
+    let bytes = config.readAheadMB ? config.readAheadMB * 1048576 : wanted > USUAL_BUFFER_SECONDS ? Infinity : USUAL_BUFFER_BYTES;
     try {
-      const st = fs.statfsSync(this.dir);
-      bytes = Math.min(bytes, (st.bavail * st.bsize) / 4);
-    } catch { /* statfs unsupported: use the configured cap */ }
-    return Math.max(10, Math.min(config.readAheadSeconds, (bytes * 8) / bitrate));
+      // What this channel has buffered already counts as free, or its share would shrink as the buffer fills.
+      bytes = Math.min(bytes, bufferSpace(this.dir, folderSize(this.dir)).perChannel);
+    } catch {
+      bytes = Math.min(bytes, USUAL_BUFFER_BYTES); // free space unknown
+    }
+    return Math.min(wanted, max, Math.max(10, (bytes * 8) / bitrate));
   }
 
   deleteSegmentFiles(seg) {
@@ -317,7 +325,7 @@ export class ChannelRunner {
       // trimmed instead). An item that starts early (the previous file ran short) plays from 0 and may run past
       // its slot until its scheduled end.
       const resumeAt = this.resume?.itemId === item.id ? this.resume.at : null;
-      const pos = this.clock(); // where the channel's timeline is: up to READ_AHEAD_SECONDS past now
+      const pos = this.clock(); // where the channel's timeline is: up to a whole buffer past now
       // Straight on from the previous program, but not at its guide time: the guide follows the stream, so move
       // this program (and everything after it) to when it really starts. Not on tune-in, which joins part-way.
       if (attempt === 0 && following && resumeAt == null && Math.abs(item.start - pos) > RETIME_MS &&
@@ -332,6 +340,10 @@ export class ChannelRunner {
       // Read ahead just enough to bring the buffer up to its target (a few seconds minimum to start quickly).
       const target = this.leadTarget(info);
       const burst = Math.max(4, Math.min(target, target - this.leadSeconds()));
+      const wanted = store.getSettings().bufferSeconds;
+      if (attempt === 0 && wanted > USUAL_BUFFER_SECONDS && target < wanted) {
+        log.info(`channel ${channel.number}: ${itemLabel(item)}: buffering ${Math.round(target)}s of the ${wanted}s set; that is this file's share of the space in HLS_DIR`);
+      }
       if (info.duration && startAt >= info.duration - 3) return 'done'; // we're in the padding after it ended
       this.setStatus({
         state: 'playing',
@@ -512,7 +524,8 @@ export class ChannelRunner {
       cont = track && offset + seconds < track.duration - 1 ? { track, offset: offset + seconds } : null;
       this.status.stream = { label: track ? trackLabel(track) : 'Music is still downloading', resolution: channel.resolution, codec: 'h264', height: frame.height };
       if (!offset) log.info(`channel ${channel.number}: ${itemLabel(item)}: ${track ? trackLabel(track) : 'no music yet'} (${Math.round(track ? track.duration : seconds)}s)`);
-      const target = this.leadTarget(null);
+      // Drawn here, so there's no slow read to guard against, and a long buffer would show old scores and weather.
+      const target = this.leadTarget(null, USUAL_BUFFER_SECONDS);
       const burst = Math.max(4, Math.min(target, target - this.leadSeconds()));
       const produced = await this.runFfmpeg(this.utilityArgs(frame, track ? trackPath(track) : null, seconds, burst, offset), { env: { TZ: store.getSettings().timezone } });
       fs.rm(frame.png, { force: true }, () => {});
@@ -902,6 +915,22 @@ export class ChannelRunner {
 }
 
 // ---------------------------------------------------------------------------
+
+/** Bytes of files in a channel's segment folder. */
+function folderSize(dir) {
+  let bytes = 0;
+  for (const name of fs.readdirSync(dir)) {
+    try { bytes += fs.statSync(path.join(dir, name)).size; } catch { /* deleted meanwhile */ }
+  }
+  return bytes;
+}
+
+/** Space for buffers in HLS_DIR: { free, perChannel } in bytes. One channel may use a quarter of what's free. */
+export function bufferSpace(dir = config.hlsDir, own = 0) {
+  const st = fs.statfsSync(dir);
+  const free = st.bavail * st.bsize + own;
+  return { free, perChannel: free / 4 };
+}
 
 const runners = new Map();
 

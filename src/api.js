@@ -9,7 +9,7 @@ import { artFile } from './art.js';
 import { noRepeatDays, recentlyShown } from './history.js';
 import * as ads from './commercials.js';
 import fs from 'node:fs';
-import { runnerStatus, stopRunner, ffmpegCaps } from './playout.js';
+import { runnerStatus, stopRunner, ffmpegCaps, bufferSpace } from './playout.js';
 import { UTILITY_KINDS, listUtilities, utilityChannel, utilityConfig, warmUtility } from './utilities.js';
 import { STATES, ensureTeamIndex, indexStatus, teamsInState, teamKey, defaultOn, leagueOf } from './sports.js';
 import { allSets, ensureSet, scanOwn, listTracks, knownSet } from './music.js';
@@ -133,6 +133,11 @@ async function applySettings(b) {
       .map((k) => String(k).trim()).filter(Boolean);
   }
   if (b.prefetchMinutes !== undefined) patch.prefetchMinutes = Math.min(60, Math.max(0, parseInt(b.prefetchMinutes, 10) || 0));
+  if (b.bufferSeconds !== undefined) {
+    const n = String(b.bufferSeconds ?? '').trim() === '' ? NaN : Math.round(Number(b.bufferSeconds));
+    if (!Number.isSafeInteger(n) || n < 0) throw new HttpError(400, 'The buffer must be a number of seconds, 0 or more');
+    patch.bufferSeconds = n;
+  }
   const before = store.getSettings();
   const after = store.saveSettings(patch);
   if (patch.timezone && patch.timezone !== before.timezone) {
@@ -155,7 +160,7 @@ function channelDetail(c) {
 
 const BACKUP_VERSION = 1;
 const BACKUP_APPS = ['basiccable', 'streamtube'];
-const SETTINGS_KEYS = ['streamAddons', 'metaAddon', 'timezone', 'publicUrl', 'defaultResolution', 'oneStreamPerIp', 'preferKeywords', 'blockKeywords', 'prefetchMinutes'];
+const SETTINGS_KEYS = ['streamAddons', 'metaAddon', 'timezone', 'publicUrl', 'defaultResolution', 'oneStreamPerIp', 'preferKeywords', 'blockKeywords', 'prefetchMinutes', 'bufferSeconds'];
 
 /**
  * Where each show is right now, so episodes continue in order on the new install. The stored cursors already
@@ -431,6 +436,7 @@ export function registerApi(router) {
       resolutions: RESOLUTIONS,
       defaultResolution: store.getSettings().defaultResolution,
       authEnabled: !!config.adminPassword,
+      bufferSpace: (() => { try { return bufferSpace(); } catch { return null; } })(),
     });
   }, A);
 

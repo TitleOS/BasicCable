@@ -128,3 +128,44 @@ test('a channel falling behind real time is logged once a minute, with its speed
   assert.match(told.at(-1), /channel 4: back ahead of real time after 61s/);
   assert.equal(r.lag, null);
 });
+
+test('the Buffer setting sets how far ahead a channel reads, within its share of the space', async (t) => {
+  const { ChannelRunner } = await import('../src/playout.js');
+  const { store } = await import('../src/db.js');
+  const { config } = await import('../src/config.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-buffer-'));
+  const r = Object.create(ChannelRunner.prototype);
+  r.dir = dir;
+  let free = 8e9;
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: free / 4096, bsize: 4096 }));
+  const at = (seconds, info, max) => { store.saveSettings({ bufferSeconds: seconds }); return Math.round(r.leadTarget(info, max)); };
+  const hd = { bitrate: 8e6 }; // 1 MB a second
+  assert.equal(store.getSettings().bufferSeconds, 120, 'two minutes unless changed');
+  assert.equal(at(120, hd), 120);
+  assert.equal(at(600, hd), 600);
+  assert.equal(at(45, hd), 45);
+  assert.equal(at(0, hd), 0, 'off');
+  // At the usual length a 4K remux is held to 300 MB; a longer buffer is asked for, so only the space limits it.
+  assert.equal(at(120, { bitrate: 80e6 }), 31);
+  assert.equal(at(180, { bitrate: 80e6 }), 180);
+  assert.equal(at(100000, hd), 2000, 'a quarter of the free space');
+  // What the channel has buffered itself doesn't shrink its share.
+  free = 8e9 - 3e6;
+  fs.writeFileSync(path.join(dir, 'p1_00000.ts'), Buffer.alloc(3e6));
+  assert.equal(at(100000, hd), 2000);
+  assert.equal(at(600, null, 120), 120, 'generated channels keep to the usual length');
+  config.readAheadMB = 100;
+  assert.equal(at(600, hd), 105, 'READ_AHEAD_MB still caps it when set');
+  config.readAheadMB = null;
+});
+
+test('the Buffer setting takes any whole number of seconds from 0 up', async () => {
+  const { ops } = await import('../src/api.js');
+  for (const [given, saved] of [['300', 300], [0, 0], [86400, 86400], ['90.4', 90]]) {
+    assert.equal((await ops.applySettings({ bufferSeconds: given })).bufferSeconds, saved);
+  }
+  for (const bad of ['', null, 'two minutes', -5, Infinity]) {
+    await assert.rejects(ops.applySettings({ bufferSeconds: bad }), /number of seconds/, String(bad));
+  }
+  assert.equal((await ops.applySettings({ oneStreamPerIp: true })).bufferSeconds, 90, 'left alone by other changes');
+});

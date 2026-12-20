@@ -21,6 +21,8 @@ const DEFAULT_SETTINGS = {
   blockKeywords: ['YIFY', 'YTS'],
   // Find, rank and probe each item's stream this many minutes before it airs (0 turns it off).
   prefetchMinutes: 10,
+  // How many seconds ahead of real time each watched channel reads (0 turns the buffer off).
+  bufferSeconds: config.readAheadSeconds,
 };
 
 const SCHEMA = `
