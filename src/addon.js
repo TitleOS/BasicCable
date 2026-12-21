@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { VERSION } from './config.js';
 import { store } from './db.js';
-import { send, baseUrl, clientIp, HttpError } from './http.js';
+import { send, sendFile, baseUrl, clientIp, HttpError } from './http.js';
 import { itemLabel } from './scheduler.js';
 import { getRunner, peekRunner, tuneIn, mayWatch, skipToNext } from './playout.js';
 import { findStreams } from './picker.js';
@@ -213,7 +213,7 @@ export function registerAddon(router) {
     try { stat = fs.statSync(file); } catch { throw new HttpError(404, 'Segment gone'); }
     res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': stat.size, 'access-control-allow-origin': '*', 'cache-control': 'max-age=60' });
     if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(file).pipe(res);
+    sendFile(res, file);
   });
 
   // "Start over": redirect straight to the best debrid link for that guide item.
@@ -275,7 +275,7 @@ export function registerAddon(router) {
     const stat = fs.statSync(path);
     res.writeHead(200, { 'content-type': 'image/png', 'content-length': stat.size, 'cache-control': 'public, max-age=31536000, immutable', 'access-control-allow-origin': '*' });
     if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(path).pipe(res);
+    sendFile(res, path);
   });
   // Older playlists linked an SVG logo; send them to the art.
   router.get('/logo/:id.svg', (req, res, { id }) => {

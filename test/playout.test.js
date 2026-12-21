@@ -169,3 +169,29 @@ test('the Buffer setting takes any whole number of seconds from 0 up', async () 
   }
   assert.equal((await ops.applySettings({ oneStreamPerIp: true })).bufferSeconds, 90, 'left alone by other changes');
 });
+
+test('a channel whose playout loop hits an unexpected error carries on', async () => {
+  const { ChannelRunner } = await import('../src/playout.js');
+  const { store } = await import('../src/db.js');
+  const ch = store.createChannel({ name: 'Bumpy' });
+  const epgAt = store.epgAt;
+  let calls = 0;
+  let r;
+  const again = new Promise((resolve) => {
+    store.epgAt = () => {
+      if (++calls > 1) { r.stopped = true; resolve(); }
+      throw new Error('disk full (simulated)');
+    };
+  });
+  const timeout = setTimeout(() => {}, 10000);
+  try {
+    r = new ChannelRunner(ch.id);
+    await Promise.race([again, new Promise((_, no) => setTimeout(() => no(new Error('the channel never came back')), 8000).unref())]);
+    await r.loop;
+    assert.equal(calls, 2, 'and a stopped channel stays stopped');
+  } finally {
+    clearTimeout(timeout);
+    store.epgAt = epgAt;
+    r.stop();
+  }
+});

@@ -306,7 +306,7 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   // by year was already matched by title.
   const checked = alt ? { streams, wrong: 0, moved: 0, failed: false } : await checkEpisode(streams, item, addons, rank);
   streams = checked.streams;
-  const candidates = rank(streams);
+  const candidates = rank(streams).filter((c) => !(forgotten.get(`${key}|${c.url}`) > Date.now()));
   const failed = results.filter((r) => r.status === 'rejected').length;
   log.info(`streams for ${item.video_id}${alt ? ` (asked as ${alt.split(':').slice(1).join(':')})` : ''}: ${found} found, ${candidates.length} playable` +
     (otherTitle ? `, ${otherTitle} for another title` : '') +
@@ -317,7 +317,7 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   // rather than skip it. (One rate-limited addon once got a whole 4K movie channel marked unplayable.)
   if (failed && !candidates.length) {
     const e = new Error(`${failed} of ${addons.length} stream addons failed for ${item.video_id} and the rest had nothing playable; trying again later`);
-    e.partialOutage = true; // some addons do answer: another program may well play right now
+    e.othersMayPlay = true; // some addons do answer: another program may well play right now
     throw e;
   }
   if (checked.failed && !candidates.length) {
@@ -330,7 +330,9 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
 
 /** Channel or ranking settings changed: rank again next time. */
 export function clearStreams(channelId = null) {
-  for (const key of cache.keys()) if (channelId == null || key.startsWith(`${channelId}|`)) cache.delete(key);
+  for (const map of [cache, forgotten]) {
+    for (const key of map.keys()) if (channelId == null || key.startsWith(`${channelId}|`)) map.delete(key);
+  }
 }
 
 /** The resolution tier of a probed video track: 1920x800 and 1440x1080 are both 1080p. Null without one. */
@@ -360,7 +362,14 @@ export function reclassify(item, channel, cand, resolution, candidates) {
   return [...candidates].sort(byScore);
 }
 
+const forgotten = new Map(); // `${cache key}|${url}` -> until when that release is left out
+const FORGET_MS = 30 * 60 * 1000;
+
+/** A release would not open or play: leave it out for a while, also when the addons are asked again. */
 export function forgetStream(item, channel, url) {
+  const now = Date.now();
+  for (const [k, until] of forgotten) if (until <= now) forgotten.delete(k);
+  forgotten.set(`${channel.id}|${channel.resolution}|${item.video_id}|${url}`, now + FORGET_MS);
   const key = `${channel.id}|${channel.resolution}|${item.video_id}`;
   const hit = cache.get(key);
   if (hit) hit.candidates = hit.candidates.filter((c) => c.url !== url);

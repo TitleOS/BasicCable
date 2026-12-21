@@ -777,3 +777,15 @@ test('a program missed because an addon is down is blocked only briefly', async 
   await new Promise((r) => setTimeout(r, 250));
   assert.equal(isUnplayable(item.video_id), false);
 });
+
+test('a show in the pool twice (itself and through a wildcard) takes one turn in the rotation, not all of them', async () => {
+  for (const [id, name] of [['tt301', 'Ant'], ['tt302', 'Bee'], ['tt303', 'Cat']]) seedSeries(id, name, 20, 2, 60);
+  const ch = store.createChannel({ name: 'Rotation', fill_mode: 'sequential', options: { noRepeatDays: 0 } });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt301', name: 'Ant' });
+  store.addSource(ch.id, { kind: 'wildcard', ref: 'Ant*', name: 'Ant*', options: { types: ['series'], resolved: [{ id: 'tt301', type: 'series', name: 'Ant' }], resolvedAt: Date.now() } });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt302', name: 'Bee' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt303', name: 'Cat' });
+  await buildChannel(ch.id);
+  const titles = store.epgRange(ch.id, Date.now(), Infinity).map((r) => r.title).slice(0, 6);
+  assert.deepEqual([...titles].sort(), ['Ant', 'Ant', 'Bee', 'Bee', 'Cat', 'Cat'], titles.join());
+});

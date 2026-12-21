@@ -48,21 +48,29 @@ function jsonResult(data) {
 }
 
 /** Channel by number, id or (partial) name. */
-function resolveChannel(ref) {
+export function resolveChannel(ref) {
   const all = store.listChannels();
-  const raw = String(ref).trim().replace(/^(channel|ch)\s*/i, '');
-  if (/^\d+$/.test(raw)) {
-    const n = Number(raw);
+  const raw = String(ref).trim();
+  const number = raw.match(/^(?:(?:channel|ch)[\s.#]*)?#?(\d+)$/i);
+  if (number) {
+    const n = Number(number[1]);
     const byNumber = all.filter((c) => c.number === n);
     if (byNumber.length === 1) return byNumber[0];
     const byId = all.find((c) => c.id === n);
     if (byId) return byId;
   }
-  const q = normTitle(raw);
-  const exact = all.filter((c) => normTitle(c.name) === q);
-  if (exact.length === 1) return exact[0];
-  const partial = all.filter((c) => normTitle(c.name).includes(q));
-  if (partial.length === 1) return partial[0];
+  // As written first ("Channel Zero" is a name), then without a leading "channel".
+  const names = [...new Set([raw, raw.replace(/^(?:channel|ch)[\s.]+/i, '')].map(normTitle))].filter(Boolean);
+  for (const q of names) {
+    const exact = all.filter((c) => normTitle(c.name) === q);
+    if (exact.length === 1) return exact[0];
+  }
+  let partial = [];
+  for (const q of names) {
+    partial = all.filter((c) => normTitle(c.name).includes(q));
+    if (partial.length === 1) return partial[0];
+    if (partial.length) break;
+  }
   const list = all.map((c) => `${c.number} ${c.name}`).join(', ') || 'none yet';
   throw new Error(`${partial.length > 1 ? 'More than one channel matches' : 'No channel matches'} "${ref}". Channels: ${list}.`);
 }

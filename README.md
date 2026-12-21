@@ -105,7 +105,7 @@ The desktop, Android and Android TV apps accept plain `http://` LAN addresses. *
 | `READ_AHEAD_MB` | | Per-channel cap on the read-ahead buffer. Unset, it is 300 MB for a buffer of up to 120 seconds and none for a longer one. A channel never uses more than a quarter of the free space in `HLS_DIR` either way. |
 | `GUIDE_HOURS` | `48` | How far ahead the guide is planned. |
 | `IDLE_SECONDS` | `60` | How long a channel keeps running after its last viewer leaves. |
-| `TRUST_PROXY` | *(off)* | Set to `1` behind your own reverse proxy to read viewer IPs from `X-Forwarded-For`, and the public address from `X-Forwarded-Host` and `X-Forwarded-Proto`. Otherwise every viewer appears to be the proxy. Leave it off when nothing sits in front of Basic Cable. |
+| `TRUST_PROXY` | *(off)* | Set to `1` behind your own reverse proxy to read viewer IPs from `X-Forwarded-For`, and the public address from `X-Forwarded-Host` and `X-Forwarded-Proto`. Otherwise every viewer appears to be the proxy. With two proxies in a row (a CDN in front of your own), set `2`, and so on. Leave it off when nothing sits in front of Basic Cable. |
 | `SUBTITLE_BURN_PRESET` | `veryfast` | x264 preset for re-encoding (burned-in subtitles, the "Up next" box). Faster presets use less CPU and look worse. |
 
 ## Security

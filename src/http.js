@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { config } from './config.js';
 import { store } from './db.js';
 
@@ -44,6 +45,14 @@ export function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 
+/**
+ * Send a file's bytes as the answer (its headers are already written). Unlike a bare pipe(), the file is closed
+ * when the client hangs up part-way, and a file deleted in the meantime ends this answer, not the server.
+ */
+export function sendFile(res, file, range) {
+  pipeline(fs.createReadStream(file, range), res, () => {});
+}
+
 export async function readJson(req, maxBytes = 1024 * 1024) {
   const chunks = [];
   let size = 0;
@@ -70,9 +79,14 @@ export function baseUrl(req) {
   return `${proto}://${host}`;
 }
 
-/** The viewer's IP. Behind a reverse proxy, set TRUST_PROXY=1 so X-Forwarded-For is used instead of the proxy's IP. */
+/**
+ * The viewer's IP. Behind a reverse proxy, set TRUST_PROXY=1 so X-Forwarded-For is used instead of the proxy's IP
+ * (2 for two proxies in a row...). Each proxy adds the address it was called from at the end, so the viewer is that
+ * many from the end; anything before it was sent by the client, who can write what they like there.
+ */
 export function clientIp(req) {
-  const fwd = config.trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const chain = config.trustProxy ? String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean) : [];
+  const fwd = chain[Math.max(0, chain.length - config.trustProxy)];
   return (fwd || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
 }
 
@@ -190,6 +204,6 @@ export function serveStatic(root, req, res, pathname) {
     ...(ext === '.html' ? UI_HEADERS : {}),
   });
   if (req.method === 'HEAD') return res.end(), true;
-  fs.createReadStream(file).pipe(res);
+  sendFile(res, file);
   return true;
 }

@@ -41,7 +41,9 @@ const longGop = new Map(); // stream url -> when it was found to need re-encodin
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RETIME_MS = 3000; // a program starting this far off its guide time moves the guide
 const MAX_LATE_RETIME_MS = 5 * 60 * 1000; // a later start than this joins the program part-way instead
-const OUTAGE_BLOCK_MS = 30 * 60 * 1000; // a program due while an addon was down may be scheduled again after this
+const OUTAGE_BLOCK_MS = 30 * 60 * 1000; // a program due while it couldn't be readied may be scheduled again after this
+const RESTART_MS = 1000; // a channel starts again this soon after an unexpected error (doubled while it keeps failing)
+const MAX_RESTART_MS = 30000; // and never waits longer than this
 const MIN_BREAK_GAP_MS = 10000; // a gap shorter than this before the next program isn't worth a commercial
 const recentAds = new Map(); // channel id -> clip ids played lately, newest last (outlives a channel restart)
 const recentTracks = new Map(); // channel id -> music track ids played lately, newest last
@@ -130,7 +132,29 @@ export class ChannelRunner {
     this.proc = null;
     this.status = { state: 'starting', item: null, stream: null, since: Date.now(), message: '' };
     this.waiters = [];
-    this.loop = this.run().catch((e) => log.error(`runner ${this.channelId} crashed:`, e));
+    this.loop = this.keepRunning();
+  }
+
+  /**
+   * The playout loop, started again if something unexpected ends it (a full disk, a database error): otherwise
+   * viewers would keep asking for a playlist that never grows. Waits longer each time it fails quickly.
+   */
+  async keepRunning() {
+    let wait = 0;
+    while (!this.stopped) {
+      const started = Date.now();
+      try {
+        await this.run();
+        return;
+      } catch (e) {
+        if (this.stopped) return;
+        wait = Date.now() - started > 60000 ? RESTART_MS : Math.min(MAX_RESTART_MS, wait * 2 || RESTART_MS);
+        log.error(`channel ${this.channelId}: playout stopped on an error, starting it again in ${wait / 1000}s:`, e);
+        if (this.proc) this.proc.kill('SIGKILL');
+        this.setStatus({ state: 'error', message: redact(e.message) });
+      }
+      await sleep(wait);
+    }
   }
 
   touch(ip) {
@@ -263,12 +287,12 @@ export class ChannelRunner {
 
     // Normally the prefetcher has already picked and probed a file, so this returns at once.
     const t0 = Date.now();
-    let partialOutage = false;
+    let othersMayPlay = false;
     const prepare = async () => {
       try {
         return await prepareStream(item, channel);
       } catch (e) {
-        partialOutage = !!e.partialOutage;
+        othersMayPlay = !!e.othersMayPlay;
         this.setStatus({ state: 'error', message: redact(e.message) });
         log.warn(`channel ${channel.number}: ${e.message}`);
         return undefined;
@@ -292,10 +316,10 @@ export class ChannelRunner {
       prep = await prepare();
     }
     if (prep === undefined) {
-      // It's due now and one of the addons is down: play something the others do have, rather than a "couldn't
-      // play" slate, and let this one back in soon. (With every addon down, nothing else would play either.)
+      // It's due now, and an addon is down or its best releases would not open: play something else rather than a
+      // "couldn't play" slate, and let this one back in soon. (With every addon down, nothing else would play either.)
       // A program that was already playing is kept: its own link may come back within its slot.
-      if (partialOutage && this.resume?.itemId !== item.id && await skipUnplayable(item, channel, { at: this.clock(), block: OUTAGE_BLOCK_MS })) return 'skipped';
+      if (othersMayPlay && this.resume?.itemId !== item.id && await skipUnplayable(item, channel, { at: this.clock(), block: OUTAGE_BLOCK_MS })) return 'skipped';
       return 'failed';
     }
     if (!prep) {
@@ -809,7 +833,9 @@ export class ChannelRunner {
         ingest();
         if (this.proc === proc) this.proc = null;
         if (longSegment) {
-          for (const f of fs.readdirSync(this.dir)) {
+          let names = [];
+          try { names = fs.readdirSync(this.dir); } catch { /* the channel stopped and its folder is gone */ }
+          for (const f of names) {
             const m = f.match(new RegExp(`^p${n}_(\\d+)\\.(?:ts|vtt)$`));
             if (m && Number(m[1]) >= longIndex) fs.rm(path.join(this.dir, f), { force: true }, () => {});
           }

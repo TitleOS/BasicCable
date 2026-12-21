@@ -93,3 +93,26 @@ test('a release whose file is another resolution than its name says is ranked as
   assert.equal(got.cand.url, 'fake4k', 'still played when nothing else is there');
   assert.equal(got.cand.resolution, 1080);
 });
+
+test('at most five releases are opened for one program; the rest wait for the next try', async () => {
+  const list = Array.from({ length: 12 }, (_, i) => cand(`dead${i}`, [1, 0, 0, 0, 0, 0, i]));
+  const p = probes({});
+  await assert.rejects(() => pickPlayable(list, item, channel, p.fn), (e) => /the first 5/.test(e.message) && e.othersMayPlay === true);
+  assert.equal(p.asked.length, 5);
+  // All of a short list failing means nothing plays, as before.
+  assert.equal(await pickPlayable(list.slice(0, 5), item, channel, p.fn), null);
+  // A release already found to play is used, even when the limit is reached behind it.
+  const q = probes({ ok: [] });
+  const got = await pickPlayable([cand('ok', [1, 0, 0, 0, 0, 0, 0]), ...list.map((c, i) => ({ ...c, score: [1, 0, 0, 0, 0, 0, i + 1] }))], item, channel, q.fn);
+  assert.equal(got.cand.url, 'ok');
+  assert.equal(q.asked.length, 5);
+});
+
+test('releases that all turned out to be another resolution are still used once the limit is reached', async () => {
+  const uhd = { ...channel, resolution: 2160, options: { subtitles: 'off' } };
+  const list = Array.from({ length: 8 }, (_, i) => ({ url: `fake${i}`, label: `fake${i}`, resolution: 2160, score: [1, 0, 0, 0, 0, 0, i] }));
+  let asked = 0;
+  const got = await pickPlayable(list, item, uhd, async () => { asked++; return { duration: 1500, subtitles: [], video: { width: 1920, height: 1080 } }; });
+  assert.equal(got.cand.url, 'fake0');
+  assert.equal(asked, 5);
+});

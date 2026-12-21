@@ -43,12 +43,15 @@ export async function pickPlayable(candidates, item, channel, probeFn = probe) {
   const probed = new Map(); // url -> probe result
   let first = null;
   let looked = 0;
+  let opened = 0; // releases probed, whether they worked or not: a dead link can take half a minute
+  let untried = 0;
   while (queue.length) {
     const cand = queue.shift();
     if (first && (looked >= SUBTITLE_LOOKS || !sameTier(cand, first.cand))) break;
     let info = probed.get(cand.url);
     if (!info) {
-      if (probed.size >= MAX_PROBES) break;
+      if (opened >= MAX_PROBES) { untried++; continue; } // one probed earlier may still be in the queue
+      opened++;
       info = await probeFn(cand.url, cand.headers);
       if (!info) {
         log.info(`channel ${channel.number}: stream did not probe, trying next (${cand.label.slice(0, 80)})`);
@@ -79,6 +82,12 @@ export async function pickPlayable(candidates, item, channel, probeFn = probe) {
     }
     if (first) log.info(`channel ${channel.number}: ${itemLabel(item)}: using a release with subtitles (${cand.label.slice(0, 80)})`);
     return prepared;
+  }
+  if (!first && untried) {
+    // That says nothing about the rest: go on with those next time (the ones that failed are left out by then).
+    const e = new Error(`${itemLabel(item)}: the first ${opened} releases would not open; trying the other ${untried} later`);
+    e.othersMayPlay = true;
+    throw e;
   }
   return first;
 }

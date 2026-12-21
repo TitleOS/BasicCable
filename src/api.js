@@ -1,6 +1,6 @@
 import { store } from './db.js';
 import { config, log } from './config.js';
-import { send, readJson, baseUrl, HttpError } from './http.js';
+import { send, sendFile, readJson, baseUrl, HttpError } from './http.js';
 import { search, expandWildcard, fetchJson } from './metadata.js';
 import { buildChannel, resolveWildcard, itemLabel, contentMinutes } from './scheduler.js';
 import { findStreams, rankStreams, addonBase, clearStreams, RESOLUTIONS } from './picker.js';
@@ -104,8 +104,8 @@ async function rebuild(channelId) {
   await buildChannel(channelId, { rebuild: true });
 }
 
-/** Validate and save a settings patch (from the Settings page or a restored backup). */
-async function applySettings(b) {
+/** Check a settings patch (from the Settings page or a restored backup) and put it in the form it is stored in. */
+function settingsInput(b) {
   const patch = {};
   if (b.streamAddons !== undefined) {
     patch.streamAddons = (Array.isArray(b.streamAddons) ? b.streamAddons : String(b.streamAddons).split('\n'))
@@ -138,6 +138,12 @@ async function applySettings(b) {
     if (!Number.isSafeInteger(n) || n < 0) throw new HttpError(400, 'The buffer must be a number of seconds, 0 or more');
     patch.bufferSeconds = n;
   }
+  return patch;
+}
+
+/** Validate and save a settings patch, and rebuild what depends on it. */
+async function applySettings(b) {
+  const patch = settingsInput(b);
   const before = store.getSettings();
   const after = store.saveSettings(patch);
   if (patch.timezone && patch.timezone !== before.timezone) {
@@ -221,6 +227,8 @@ async function importBackup(data, { replace = false, includeSettings = false } =
       throw new HttpError(400, `Channel ${i + 1} (${c?.name || 'unnamed'}): ${e.message}`);
     }
   });
+
+  if (includeSettings && data.settings) settingsInput(data.settings); // refuse a bad setting before anything changes
 
   if (replace) for (const c of store.listChannels()) stopRunner(c.id);
   const created = store.tx(() => {
@@ -505,7 +513,9 @@ export function registerApi(router) {
     send(res, 200, await updateSourceOp(c, s, await readJson(req)));
   }, A);
   router.delete('/api/channels/:id/sources/:sid', async (req, res, { id, sid }) => {
-    await deleteSourceOp(requireChannel(id), sid);
+    const c = requireChannel(id);
+    if (store.getSource(sid)?.channel_id !== c.id) throw new HttpError(404, 'Not found');
+    await deleteSourceOp(c, sid);
     send(res, 200, { ok: true });
   }, A);
 
@@ -520,7 +530,9 @@ export function registerApi(router) {
     send(res, 200, await updateSlotOp(c, s, await readJson(req)));
   }, A);
   router.delete('/api/channels/:id/slots/:sid', async (req, res, { id, sid }) => {
-    await deleteSlotOp(requireChannel(id), sid);
+    const c = requireChannel(id);
+    if (store.getSlot(sid)?.channel_id !== c.id) throw new HttpError(404, 'Not found');
+    await deleteSlotOp(c, sid);
     send(res, 200, { ok: true });
   }, A);
 
@@ -606,7 +618,7 @@ export function registerApi(router) {
       ...(m ? { 'content-range': `bytes ${start}-${end}/${st.size}` } : {}),
     });
     if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(file, { start, end }).pipe(res);
+    sendFile(res, file, { start, end });
   }, A);
 
   // Recently shown on a channel, newest first (?days=7).

@@ -17,8 +17,9 @@ export const config = {
   ffmpeg: env.FFMPEG_PATH || 'ffmpeg',
   ffprobe: env.FFPROBE_PATH || 'ffprobe',
   adminPassword: env.ADMIN_PASSWORD || '',
-  // Use X-Forwarded-For for viewer IPs (only when Basic Cable sits behind your own reverse proxy).
-  trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY || ''),
+  // Use X-Forwarded-For for viewer IPs (only when Basic Cable sits behind your own reverse proxy): how many proxies
+  // there are, usually 1. 0 is off.
+  trustProxy: /^(true|yes)$/i.test(env.TRUST_PROXY || '') ? 1 : /^\d+$/.test(env.TRUST_PROXY || '') ? Number(env.TRUST_PROXY) : 0,
   timezone: env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   // How far ahead the guide is materialized.
   horizonHours: Number(env.GUIDE_HOURS || 48),

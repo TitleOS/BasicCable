@@ -8,8 +8,8 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'st-http-'));
 process.env.ADMIN_PASSWORD = 'correct horse';
 delete process.env.TRUST_PROXY;
 delete process.env.BASE_URL;
-const { redact } = await import('../src/config.js');
-const { sameOrigin, trustedHost, authorize, baseUrl, _resetAuthFailures } = await import('../src/http.js');
+const { config, redact } = await import('../src/config.js');
+const { sameOrigin, trustedHost, authorize, baseUrl, clientIp, sendFile, _resetAuthFailures } = await import('../src/http.js');
 
 test('log lines keep a URL\'s host and lose its path, query and credentials', () => {
   assert.equal(redact('HTTP 500 for https://addon.example/realdebrid=SECRETKEY/stream/series/tt1.json'), 'HTTP 500 for https://addon.example/…');
@@ -61,4 +61,49 @@ test('wrong passwords lock an IP out for a while; a missing password does not co
 test('forwarded host and protocol are only used with TRUST_PROXY', () => {
   const req = { headers: { host: '10.0.1.13:25377', 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'https' }, socket: {} };
   assert.equal(baseUrl(req), 'http://10.0.1.13:25377');
+});
+
+test('behind a proxy, the viewer is the address the proxy added, not one the client made up', () => {
+  const req = (fwd) => ({ headers: fwd ? { 'x-forwarded-for': fwd } : {}, socket: { remoteAddress: '::ffff:10.0.0.2' } });
+  const was = config.trustProxy;
+  try {
+    config.trustProxy = 0;
+    assert.equal(clientIp(req('1.2.3.4')), '10.0.0.2', 'ignored without TRUST_PROXY');
+    config.trustProxy = 1;
+    assert.equal(clientIp(req('203.0.113.9')), '203.0.113.9');
+    assert.equal(clientIp(req('1.2.3.4, 203.0.113.9')), '203.0.113.9');
+    assert.equal(clientIp(req(null)), '10.0.0.2');
+    config.trustProxy = 2; // e.g. a CDN in front of nginx
+    assert.equal(clientIp(req('1.2.3.4, 203.0.113.9, 172.70.0.1')), '203.0.113.9');
+    assert.equal(clientIp(req('203.0.113.9')), '203.0.113.9', 'fewer addresses than proxies');
+  } finally {
+    config.trustProxy = was;
+  }
+});
+
+test('sending a file: closed when the player hangs up, and a file that just went away harms nothing', async () => {
+  const http = await import('node:http');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-send-'));
+  const big = path.join(dir, 'big.ts');
+  fs.writeFileSync(big, Buffer.alloc(20e6));
+  const opened = [];
+  const real = fs.createReadStream;
+  fs.createReadStream = (...a) => { const s = real(...a); opened.push(s); return s; };
+  const server = http.createServer((req, res) => {
+    res.writeHead(200);
+    sendFile(res, req.url === '/big' ? big : path.join(dir, 'gone.ts'), req.url === '/part' ? { start: 0, end: 9 } : undefined);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const get = (p, on) => new Promise((r) => { const q = http.get(`http://127.0.0.1:${server.address().port}${p}`, (res) => { res.on('error', () => {}); on(q, res); }); q.on('error', () => {}); q.on('close', r); });
+  try {
+    for (let i = 0; i < 5; i++) await get('/big', (q, res) => res.once('data', () => q.destroy()));
+    await get('/gone', (q, res) => res.resume());
+    for (let i = 0; i < 40 && opened.some((s) => !s.closed); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(opened.length, 6);
+    assert.equal(opened.filter((s) => !s.closed).length, 0, 'nothing is left open');
+  } finally {
+    fs.createReadStream = real;
+    server.closeAllConnections();
+    server.close();
+  }
 });

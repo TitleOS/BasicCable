@@ -289,7 +289,8 @@ class Planner {
 
   /** Choose from several titles to start at `at`. mode: shuffle | sequential | random */
   pickFrom(titles, mode, remaining, poolKey, at) {
-    const entries = titles.map((t) => this.lib.get(t.id)).filter(Boolean);
+    // Once each: a show can be in the pool by itself and again through a wildcard.
+    const entries = [...new Set(titles.map((t) => t.id))].map((id) => this.lib.get(id)).filter(Boolean);
     if (!entries.length) return null;
     const part = this.continuation(entries);
     if (part) return part;

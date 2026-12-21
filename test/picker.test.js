@@ -128,7 +128,7 @@ test('HDR preferences reorder releases of the same resolution only', () => {
 test('an addon answering with only a notice counts as failed, and a partial outage is never "unplayable"', async () => {
   const http = await import('node:http');
   const { store } = await import('../src/db.js');
-  const { findStreams, isNoticeOnly } = await import('../src/picker.js');
+  const { findStreams, isNoticeOnly, forgetStream, clearStreams } = await import('../src/picker.js');
   assert.equal(isNoticeOnly([{ name: '[TB] Torrentio', title: '⚠️ Rate limit exceeded, try again later' }]), true);
   assert.equal(isNoticeOnly([{ name: '[TB] Torrentio', title: 'Too many requests', url: 'https://x/notice.mp4' }]), true);
   assert.equal(isNoticeOnly([{ name: '[TB+] Torrentio\n1080p', title: 'Obscure.Movie.1080p.mkv', url: 'https://x/a.mkv' }]), false);
@@ -160,13 +160,17 @@ test('an addon answering with only a notice counts as failed, and a partial outa
     await assert.rejects(() => findStreams(item, channel), /addons? failed .*trying again later/);
     // Comet's "Sync" entries are buttons for a person, not releases: still an outage.
     comet = 'sync';
-    await assert.rejects(() => findStreams(item, channel), (e) => /addons? failed .*trying again later/.test(e.message) && e.partialOutage === true);
+    await assert.rejects(() => findStreams(item, channel), (e) => /addons? failed .*trying again later/.test(e.message) && e.othersMayPlay === true);
     torrentio = 'empty';
     assert.deepEqual(await findStreams({ ...item, video_id: 'tt3748529' }, channel), [], 'with every addon answering, there is simply nothing');
     torrentio = 'notice';
     // Comet has something: use it, but don't keep this partial answer for hours.
     comet = 'good';
     assert.equal((await findStreams(item, channel)).length, 1);
+    // A release that would not open is left out of the next partial answer too.
+    forgetStream(item, channel, 'https://cdn.example/a.mkv');
+    await assert.rejects(() => findStreams(item, channel), /trying again later/);
+    clearStreams(channel.id);
     const before = hits.t;
     await findStreams(item, channel);
     assert.equal(hits.t, before + 1, 'asked the addons again: the partial answer was not cached');
