@@ -348,6 +348,8 @@ Only programs that haven't started are checked ahead of time; a program on air i
 
 Lookups are spaced 3–30 seconds apart at random to keep a batch of channels from hitting your addons all at once and tripping their rate limits. Tuning in doesn't wait for this: a program that isn't prepared yet is looked up immediately.
 
+An addon that answers "too many requests" (HTTP 429) is left alone for 15 minutes, then 30, and so on up to 2 hours for as long as it keeps refusing; asking on would only keep it blocked. Two entries for the same addon, such as one per debrid account, rest together. The other addons carry on, and the first answer it gives puts things back to normal. The **Test addons** button in Settings asks it right away.
+
 Preparing costs one addon lookup and one file check per program, even when nobody is watching. Set **Prepare streams ahead** to 0 to turn it off.
 
 ## Stream cap

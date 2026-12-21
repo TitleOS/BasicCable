@@ -150,9 +150,47 @@ export function isNoticeOnly(streams) {
   return streams.length > 0 && streams.length <= 2 && streams.every((s) => !s.url || NOTICE.test(streamText(s)));
 }
 
+// An addon that answers "too many requests" (HTTP 429) isn't asked again for a while, longer each time it still
+// refuses: asking on would only keep the block going. By host, since the limit is on this server's address: two
+// entries for one addon (one per debrid account) share it.
+const REST_MS = 15 * 60 * 1000;
+const MAX_REST_MS = 2 * 3600 * 1000;
+const refusals = new Map(); // host -> { times, since, until }
+
+/** Ask an addon, resting or not, and keep track of whether it refuses requests. */
+export async function askAddon(url, opts) {
+  const { host } = new URL(url);
+  const asked = Date.now();
+  try {
+    const data = await fetchJson(url, opts);
+    const r = refusals.get(host);
+    if (r && asked >= r.since) { // not an answer to something asked before it began refusing
+      refusals.delete(host);
+      log.info(`${host} takes requests again`);
+    }
+    return data;
+  } catch (e) {
+    const now = Date.now();
+    const r = refusals.get(host);
+    // Several lookups refused at the same moment count once.
+    if (e.status === 429 && !(r?.until > now)) {
+      const times = (r?.times || 0) + 1;
+      const rest = Math.min(MAX_REST_MS, REST_MS * 2 ** (times - 1));
+      refusals.set(host, { times, since: now, until: now + rest });
+      log.warn(`${host} refuses requests (HTTP 429, too many); not asking it for ${rest / 60000} minutes`);
+    }
+    throw e;
+  }
+}
+
 async function fetchStreams(addonUrl, type, id) {
   const base = addonBase(addonUrl);
-  const data = await fetchJson(`${base}/stream/${type}/${encodeURIComponent(id)}.json`, { timeoutMs: 25000 });
+  const { host } = new URL(base);
+  const left = (refusals.get(host)?.until ?? 0) - Date.now();
+  if (left > 0) {
+    throw Object.assign(new Error(`${host} refused requests (too many); asking it again in ${Math.ceil(left / 60000)} min`), { resting: true });
+  }
+  const data = await askAddon(`${base}/stream/${type}/${encodeURIComponent(id)}.json`, { timeoutMs: 25000 });
   const streams = (data.streams || []).filter((s) => !isSyncButton(s));
   if (isNoticeOnly(streams)) throw new Error(`answered with a notice: ${streamText(streams[0]).replace(/\s+/g, ' ').slice(0, 120)}`);
   return streams.map((s) => ({ ...s, _addon: base.replace(/^(https?:\/\/[^/]+).*/, '$1') }));
@@ -287,7 +325,7 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   let streams = [];
   results.forEach((r, i) => {
     if (r.status === 'fulfilled') streams.push(...r.value);
-    else log.warn(`stream addon #${i + 1} failed for ${item.video_id}: ${r.reason?.message}`);
+    else log[r.reason?.resting ? 'debug' : 'warn'](`stream addon #${i + 1} failed for ${item.video_id}: ${r.reason?.message}`);
   });
   // Addons sometimes answer with a sibling title's files (The Clone Wars for the 2003 Clone Wars).
   let otherTitle = 0;

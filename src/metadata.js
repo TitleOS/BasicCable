@@ -9,7 +9,7 @@ function metaBase() {
 
 export async function fetchJson(url, { timeoutMs = 15000, headers } = {}) {
   const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': `BasicCable/${VERSION}`, ...headers } });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url.replace(/\/\/[^/]*@/, '//***@')}`);
+  if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} for ${url.replace(/\/\/[^/]*@/, '//***@')}`), { status: res.status });
   return res.json();
 }
 

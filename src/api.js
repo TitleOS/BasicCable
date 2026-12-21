@@ -3,7 +3,7 @@ import { config, log } from './config.js';
 import { send, sendFile, readJson, baseUrl, HttpError } from './http.js';
 import { search, expandWildcard, fetchJson } from './metadata.js';
 import { buildChannel, resolveWildcard, itemLabel, contentMinutes } from './scheduler.js';
-import { findStreams, rankStreams, addonBase, clearStreams, RESOLUTIONS } from './picker.js';
+import { findStreams, rankStreams, addonBase, askAddon, clearStreams, RESOLUTIONS } from './picker.js';
 import { clearPrepared } from './prefetch.js';
 import { artFile } from './art.js';
 import { noRepeatDays, recentlyShown } from './history.js';
@@ -340,7 +340,8 @@ async function testAddonOp(url) {
   } catch (e) {
     throw new HttpError(400, `Could not load the manifest: ${e.message}`);
   }
-  const data = await fetchJson(`${base}/stream/series/tt1442437:1:1.json`, { timeoutMs: 30000 }).catch((e) => ({ error: e.message }));
+  // Asked even while it is resting for refusing requests; an answer ends that.
+  const data = await askAddon(`${base}/stream/series/tt1442437:1:1.json`, { timeoutMs: 30000 }).catch((e) => ({ error: e.message }));
   const streams = data.streams || [];
   const ranked = rankStreams(streams, { resolution: 1080, fallback: 'lower', options: {} }, store.getSettings().preferKeywords || [], store.getSettings().blockKeywords || []);
   out.total = streams.length;

@@ -186,6 +186,59 @@ test('an addon answering with only a notice counts as failed, and a partial outa
   }
 });
 
+test('an addon that refuses requests (HTTP 429) rests, longer each time, while the others carry on', async (t) => {
+  const http = await import('node:http');
+  const { store } = await import('../src/db.js');
+  const { findStreams } = await import('../src/picker.js');
+  const { ops } = await import('../src/api.js');
+  let refuse = true;
+  const hits = { t: 0, c: 0 };
+  const serve = (key) => new Promise((r) => {
+    const s = http.createServer((req, res) => {
+      if (req.url.endsWith('/manifest.json')) return res.end(JSON.stringify({ name: key, resources: ['stream'] }));
+      hits[key]++;
+      if (key === 't' && refuse) return res.writeHead(429).end();
+      res.end(JSON.stringify({ streams: [{ name: '[TB+] X\n1080p', title: 'Movie.1080p.mkv', url: `https://cdn.example/${key}.mkv` }] }));
+    });
+    s.listen(0, '127.0.0.1', () => r(s));
+  });
+  const [torrentio, comet] = [await serve('t'), await serve('c')];
+  const T = `http://127.0.0.1:${torrentio.address().port}`;
+  // Two entries for the refusing addon, as with one per debrid account.
+  store.saveSettings({ streamAddons: [`${T}/alldebrid/manifest.json`, `http://127.0.0.1:${comet.address().port}/manifest.json`, `${T}/torbox/manifest.json`] });
+  const channel = { id: 905, resolution: 1080, options: {} };
+  let n = 0;
+  const look = async () => { hits.t = hits.c = 0; const l = await findStreams({ type: 'movie', video_id: `tt99900${++n}` }, channel); return [hits.t, hits.c, l.length]; };
+  const MIN = 60000;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  try {
+    assert.deepEqual(await look(), [2, 1, 1], 'both entries refused at once');
+    for (const rest of [15, 30, 60, 120, 120]) {
+      assert.deepEqual(await look(), [0, 1, 1], 'resting: only the other addon is asked');
+      t.mock.timers.tick(rest * MIN - 1000);
+      assert.equal((await look())[0], 0, `still resting just before ${rest} minutes`);
+      t.mock.timers.tick(2000);
+      assert.equal((await look())[0], 2, `asked again after ${rest} minutes`);
+    }
+    // Testing it in Settings asks it anyway: no use while it refuses, and an answer ends the rest.
+    assert.match((await ops.testAddon(`${T}/torbox/manifest.json`)).error, /HTTP 429/);
+    assert.equal((await look())[0], 0);
+    refuse = false;
+    assert.equal((await ops.testAddon(`${T}/torbox/manifest.json`)).playable, 1);
+    assert.deepEqual(await look(), [2, 1, 3]);
+    // Refusing again later starts from 15 minutes.
+    refuse = true;
+    await look();
+    t.mock.timers.tick(16 * MIN);
+    refuse = false;
+    assert.deepEqual(await look(), [2, 1, 3], 'back by itself');
+  } finally {
+    torrentio.close();
+    comet.close();
+    store.saveSettings({ streamAddons: [] });
+  }
+});
+
 test('findStreams drops releases that name another title the server plays', async () => {
   const http = await import('node:http');
   const { store } = await import('../src/db.js');
