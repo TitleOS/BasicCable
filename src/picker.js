@@ -25,6 +25,14 @@ function streamText(s) {
   return [s.name, s.title, s.description, s.behaviorHints?.filename].filter(Boolean).join(' ');
 }
 
+/**
+ * Comet adds a "Comet Sync" entry per debrid account to every answer: a button for a person (opening its link
+ * starts a library sync and plays a short clip), not a release.
+ */
+function isSyncButton(s) {
+  return /\/debrid-sync\//i.test(s.url || '') || /^\s*(?:\[[^\]]*\]\s*)?comet sync\s*$/i.test(s.name || '');
+}
+
 /** Best-effort resolution detection from Stremio stream labels. */
 export function parseResolution(text) {
   const t = text.toLowerCase();
@@ -101,6 +109,7 @@ export function rankStreams(streams, channel, prefer = [], block = [], own = nul
   const out = [];
   streams.forEach((s, i) => {
     if (!s.url || !/^https?:\/\//i.test(s.url)) return; // torrents/usenet need a debrid-resolved link
+    if (isSyncButton(s)) return;
     const text = streamText(s);
     if (UNCACHED.test(text)) return;
     if (JUNK.test(text) || JUNK_CASED.test(text)) return;
@@ -144,7 +153,7 @@ export function isNoticeOnly(streams) {
 async function fetchStreams(addonUrl, type, id) {
   const base = addonBase(addonUrl);
   const data = await fetchJson(`${base}/stream/${type}/${encodeURIComponent(id)}.json`, { timeoutMs: 25000 });
-  const streams = data.streams || [];
+  const streams = (data.streams || []).filter((s) => !isSyncButton(s));
   if (isNoticeOnly(streams)) throw new Error(`answered with a notice: ${streamText(streams[0]).replace(/\s+/g, ' ').slice(0, 120)}`);
   return streams.map((s) => ({ ...s, _addon: base.replace(/^(https?:\/\/[^/]+).*/, '$1') }));
 }
@@ -307,7 +316,9 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
   // An addon down and nothing usable from the rest is an outage, not "this title can't be played": retry later
   // rather than skip it. (One rate-limited addon once got a whole 4K movie channel marked unplayable.)
   if (failed && !candidates.length) {
-    throw new Error(`${failed} of ${addons.length} stream addons failed for ${item.video_id} and the rest had nothing playable; trying again later`);
+    const e = new Error(`${failed} of ${addons.length} stream addons failed for ${item.video_id} and the rest had nothing playable; trying again later`);
+    e.partialOutage = true; // some addons do answer: another program may well play right now
+    throw e;
   }
   if (checked.failed && !candidates.length) {
     throw new Error(`Looking up ${item.video_id} under its release's own number failed; trying again later`);

@@ -735,3 +735,45 @@ test('a combined file is allowed its length: maxItemLength counts its episodes, 
   const fixed = await repairGuide({ now });
   assert.ok(!fixed.some((f) => /Daybreak/.test(f)), fixed.join('\n'));
 });
+
+test('a wildcard keeps its titles when the catalog search fails or comes back empty', async () => {
+  const http = await import('node:http');
+  const { resolveWildcard } = await import('../src/scheduler.js');
+  let mode = 'down';
+  const server = http.createServer((req, res) => {
+    if (mode === 'down') { res.writeHead(504); return res.end(); }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ metas: mode === 'empty' ? [] : [{ id: 'tt203', name: 'Star Trek: Picard' }] }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const metaAddon = store.getSettings().metaAddon;
+  store.saveSettings({ metaAddon: `http://127.0.0.1:${server.address().port}` });
+  try {
+    const ch = store.createChannel({ name: 'Trek' });
+    const old = { types: ['series'], excluded: ['tt202'], resolvedAt: Date.now() - 25 * HOUR, resolved: [{ id: 'tt201', type: 'series', name: 'Star Trek' }, { id: 'tt202', type: 'series', name: 'Star Trek: Voyager' }] };
+    const src = store.addSource(ch.id, { kind: 'wildcard', ref: 'Star Trek*', name: 'Star Trek*', options: old });
+    for (mode of ['down', 'empty']) {
+      assert.deepEqual((await resolveWildcard(store.getSource(src.id))).map((m) => m.id), ['tt201'], mode);
+      assert.deepEqual(store.getSource(src.id).options, old, `${mode}: nothing saved, so the next build searches again`);
+    }
+    mode = 'up';
+    assert.deepEqual((await resolveWildcard(store.getSource(src.id))).map((m) => m.id), ['tt203']);
+    assert.equal(store.getSource(src.id).options.resolved.length, 1);
+  } finally {
+    server.close();
+    store.saveSettings({ metaAddon });
+  }
+});
+
+test('a program missed because an addon is down is blocked only briefly', async () => {
+  const { skipUnplayable } = await import('../src/prefetch.js');
+  const ch = store.createChannel({ name: 'Outage', round_minutes: 5, fill_mode: 'sequential' });
+  store.addSource(ch.id, { kind: 'series', ref: 'tt001', name: 'Sitcom' });
+  await buildChannel(ch.id);
+  const item = store.epgAt(ch.id, Date.now());
+  const got = await skipUnplayable(item, ch, { block: 200 });
+  assert.notEqual(got.video_id, item.video_id);
+  assert.equal(isUnplayable(item.video_id), true);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(isUnplayable(item.video_id), false);
+});

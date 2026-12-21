@@ -24,7 +24,9 @@ export async function resolveWildcard(source, { force = false } = {}) {
   const fresh = o.resolvedAt && Date.now() - o.resolvedAt < 24 * HOUR;
   if (fresh && !force && Array.isArray(o.resolved)) return o.resolved.filter((m) => !(o.excluded || []).includes(m.id));
   try {
-    const resolved = await expandWildcard(source.ref, o.types || ['series']);
+    const resolved = await expandWildcard(source.ref, o.types || ['series'], { strict: true });
+    // Titles don't all vanish at once: an empty answer is the catalog having a bad moment.
+    if (!resolved.length && o.resolved?.length) throw new Error('the catalog found nothing');
     if (source.id) store.updateSourceOptions(source.id, { ...o, resolved, resolvedAt: Date.now() });
     return resolved.filter((m) => !(o.excluded || []).includes(m.id));
   } catch (e) {

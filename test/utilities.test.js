@@ -64,7 +64,7 @@ test('utility settings are checked', async () => {
   assert.equal(cfg.resolved, resolved);
 });
 
-test('the bundled music set registers its tracks; own files are picked up and labelled', () => {
+test('the bundled music set registers its tracks; own files are picked up and labelled', async () => {
   assert.ok(MUSIC_SETS.classical.tracks.length >= 40);
   assert.ok(MUSIC_SETS.jazz.tracks.length >= 40);
   for (const [set, def] of Object.entries(MUSIC_SETS)) {
@@ -82,8 +82,13 @@ test('the bundled music set registers its tracks; own files are picked up and la
   const st = ensureSet('classical');
   assert.equal(st.total, MUSIC_SETS.classical.tracks.length);
   assert.equal(st.bundled, MUSIC_SETS.classical.tracks.length);
+  await new Promise(setImmediate); // the scan above has finished
   fs.writeFileSync(path.join(ownDir('classical'), 'My Favourite_Nocturne.mp3'), 'not really audio');
   assert.equal(scanOwn('classical'), 1);
+  // It isn't audio, so checking it fails; the user's file stays where they put it.
+  for (let i = 0; i < 100 && setStatus('classical').failed === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(setStatus('classical').failed, 1);
+  assert.ok(fs.existsSync(path.join(ownDir('classical'), 'My Favourite_Nocturne.mp3')), 'a user\'s own file is never deleted');
   const own = store.get(`SELECT * FROM music_tracks WHERE source = 'own'`);
   assert.equal(trackLabel(own), 'My Favourite Nocturne');
   assert.equal(trackLabel(store.get(`SELECT * FROM music_tracks WHERE source = 'bundled' AND work LIKE 'Serenade No. 10%'`)), 'W. A. Mozart — Serenade No. 10 in B-flat "Gran Partita", K. 361 - I. Largo - Molto allegro · United States Marine Band');

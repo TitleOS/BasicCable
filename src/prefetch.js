@@ -270,9 +270,10 @@ export async function avoidRepeat(item, channel) {
 /**
  * No addon has a playable stream for this item: put something else in its place, picked by the channel's
  * usual rules (next episode in order, a random one, another title...). Returns the replacement or null.
+ * `block`: how long the item stays out of the guide, when that isn't the usual few hours.
  */
-export async function skipUnplayable(item, channel, { at = Date.now() } = {}) {
-  markUnplayable(item.video_id);
+export async function skipUnplayable(item, channel, { at = Date.now(), block } = {}) {
+  markUnplayable(item.video_id, block);
   const now = at; // the channel's own position (its stream can run ahead of the wall clock)
   if (!(await replaceItem(channel.id, item.id, { now }))) return null;
   const replacement = item.start > now

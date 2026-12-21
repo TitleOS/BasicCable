@@ -39,9 +39,9 @@ function allowed(req, res, body = { error: 'Authentication required' }) {
   return false;
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://local');
-  const pathname = url.pathname;
+async function handle(req, res) {
+  let pathname;
+  try { pathname = new URL(req.url, 'http://local').pathname; } catch { return send(res, 400, { error: 'Bad request' }); } // "GET //"
   // Log what clients ask for (Stremio, IPTV players), but not segment/health/UI noise unless it went wrong,
   // so a player hitting a missing segment or a refused request shows up.
   const noisy = /^\/(live\/[^/]+\/(p\d|sub\/|video\.m3u8|subs\.m3u8)|health|api\/|app\.js|style\.css|icon\.svg|logo\/)/.test(pathname) || pathname === '/';
@@ -94,6 +94,14 @@ const server = http.createServer(async (req, res) => {
     else log.debug(`${req.method} ${pathname}: ${status} ${e.message}`);
     send(res, status, { error: e.message });
   }
+}
+
+const server = http.createServer((req, res) => {
+  // Nothing a client sends may take the server down: an error that gets this far would otherwise end the process.
+  handle(req, res).catch((e) => {
+    log.error(`${req.method} ${req.url}:`, e);
+    send(res, 500, { error: 'Internal error' });
+  });
 });
 
 server.listen(config.port, config.host, async () => {

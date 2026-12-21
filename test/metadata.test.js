@@ -7,7 +7,7 @@ import http from 'node:http';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'st-meta-'));
 const { store } = await import('../src/db.js');
-const { lookupImdb } = await import('../src/metadata.js');
+const { lookupImdb, getMeta } = await import('../src/metadata.js');
 
 // A fake Cinemeta with the quirks seen in the real one: a movie request for a show's id answers with an unrelated
 // film filed under that id, and the series endpoint 504s now and then.
@@ -73,4 +73,17 @@ test('a movie search can\'t confirm needs "movie:" to be taken on trust', async 
   await assert.rejects(() => lookupImdb('tt0000005'), /movie:/);
   const r = await lookupImdb('tt0000005', { types: ['movie'], explicit: true });
   assert.equal(r.meta.name, 'Obscure Film');
+});
+
+test('a title looked up before stays available while the catalog is down or answers with nothing', async () => {
+  for (const id of ['tt0000004', 'tt0000002']) { // 504s; answers {}
+    const key = `meta:series:${id}`;
+    store.cacheSet(key, { id, type: 'series', name: `Old ${id}`, videos: [] });
+    store.run('UPDATE meta_cache SET fetched_at = ? WHERE key = ?', Date.now() - 40 * 24 * 3600e3, key);
+    assert.equal((await getMeta('series', id)).name, `Old ${id}`);
+    const asked = hits.get(`/meta/series/${id}.json`);
+    await getMeta('series', id);
+    assert.equal(hits.get(`/meta/series/${id}.json`), asked, 'not asked again right away');
+  }
+  await assert.rejects(() => getMeta('series', 'tt0000099'), /No metadata/, 'nothing to fall back on');
 });

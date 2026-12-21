@@ -41,6 +41,7 @@ const longGop = new Map(); // stream url -> when it was found to need re-encodin
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RETIME_MS = 3000; // a program starting this far off its guide time moves the guide
 const MAX_LATE_RETIME_MS = 5 * 60 * 1000; // a later start than this joins the program part-way instead
+const OUTAGE_BLOCK_MS = 30 * 60 * 1000; // a program due while an addon was down may be scheduled again after this
 const MIN_BREAK_GAP_MS = 10000; // a gap shorter than this before the next program isn't worth a commercial
 const recentAds = new Map(); // channel id -> clip ids played lately, newest last (outlives a channel restart)
 const recentTracks = new Map(); // channel id -> music track ids played lately, newest last
@@ -262,10 +263,12 @@ export class ChannelRunner {
 
     // Normally the prefetcher has already picked and probed a file, so this returns at once.
     const t0 = Date.now();
+    let partialOutage = false;
     const prepare = async () => {
       try {
         return await prepareStream(item, channel);
       } catch (e) {
+        partialOutage = !!e.partialOutage;
         this.setStatus({ state: 'error', message: redact(e.message) });
         log.warn(`channel ${channel.number}: ${e.message}`);
         return undefined;
@@ -288,7 +291,13 @@ export class ChannelRunner {
     } else {
       prep = await prepare();
     }
-    if (prep === undefined) return 'failed';
+    if (prep === undefined) {
+      // It's due now and one of the addons is down: play something the others do have, rather than a "couldn't
+      // play" slate, and let this one back in soon. (With every addon down, nothing else would play either.)
+      // A program that was already playing is kept: its own link may come back within its slot.
+      if (partialOutage && this.resume?.itemId !== item.id && await skipUnplayable(item, channel, { at: this.clock(), block: OUTAGE_BLOCK_MS })) return 'skipped';
+      return 'failed';
+    }
     if (!prep) {
       // Nothing playable: put another episode in its place (by the channel's rules) and play that instead.
       if (await skipUnplayable(item, channel, { at: this.clock() })) return 'skipped';

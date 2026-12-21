@@ -182,7 +182,8 @@ export function ingestSoon() {
         } catch (e) {
           store.run(`UPDATE music_tracks SET status = 'failed', error = ? WHERE id = ?`, e.message.slice(0, 300), t.id);
           log.warn(`music: ${t.set_name}: ${trackLabel(t)} failed: ${e.message}`);
-          fs.rmSync(trackPath(t), { force: true });
+          // A download that isn't audio is fetched again on a retry; a file the user put there is theirs to keep.
+          if (t.source === 'bundled') fs.rmSync(trackPath(t), { force: true });
         }
       }
     } while (again);

@@ -33,6 +33,12 @@ const streams = [
   s('[RD+] Torrentio\n1080p', 'Show 1080p HDCAM'),
 ];
 
+test('rankStreams never offers an addon\'s "Sync" button as a release', () => {
+  const sync = { name: '[AD🔄] Comet Sync', description: 'Sync debrid account library now.\nSelect this stream, then retry.', url: 'https://comet.example/cfg/debrid-sync/alldebrid' };
+  const real = s('[RD+] Comet\n1080p', 'In.Sync.S01E01.1080p.WEB-DL');
+  assert.deepEqual(rankStreams([sync, real], { resolution: 1080, fallback: 'lower', options: {} }).map((r) => r.stream), [real]);
+});
+
 test('rankStreams uses only cached direct links and skips junk', () => {
   const ranked = rankStreams(streams, { resolution: 1080, fallback: 'lower', options: {} });
   assert.deepEqual(ranked.map((r) => r.resolution), [720, 480, 2160]);
@@ -135,7 +141,11 @@ test('an addon answering with only a notice counts as failed, and a partial outa
     const isT = req.url.startsWith('/t/');
     hits[isT ? 't' : 'c']++;
     const mode = isT ? torrentio : comet;
-    const streams = mode === 'notice' ? [{ name: '[TB] Torrentio', title: '⚠️ Rate limit exceeded' }]
+    const streams = mode === 'sync' ? [
+      { name: '[TB🔄] Comet Sync', description: 'Sync debrid account library now.\nSelect this stream, then retry this title in a few seconds.', url: `${base}/c/debrid-sync/torbox` },
+      { name: '[AD🔄] Comet Sync', description: 'Sync debrid account library now.\nSelect this stream, then retry this title in a few seconds.', url: `${base}/c/debrid-sync/alldebrid` },
+      { name: '[AD⬇️] Comet 1080p', description: 'Movie.1080p.mkv', url: 'https://cdn.example/not-cached.mkv' },
+    ] : mode === 'notice' ? [{ name: '[TB] Torrentio', title: '⚠️ Rate limit exceeded' }]
       : mode === 'good' ? [{ name: '[TB+] X\n2160p', title: 'Movie.2160p.HDR.mkv', url: 'https://cdn.example/a.mkv' }] : [];
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ streams }));
@@ -148,6 +158,12 @@ test('an addon answering with only a notice counts as failed, and a partial outa
   try {
     // Torrentio rate-limited, Comet has nothing: an outage to retry, not a title to skip.
     await assert.rejects(() => findStreams(item, channel), /addons? failed .*trying again later/);
+    // Comet's "Sync" entries are buttons for a person, not releases: still an outage.
+    comet = 'sync';
+    await assert.rejects(() => findStreams(item, channel), (e) => /addons? failed .*trying again later/.test(e.message) && e.partialOutage === true);
+    torrentio = 'empty';
+    assert.deepEqual(await findStreams({ ...item, video_id: 'tt3748529' }, channel), [], 'with every addon answering, there is simply nothing');
+    torrentio = 'notice';
     // Comet has something: use it, but don't keep this partial answer for hours.
     comet = 'good';
     assert.equal((await findStreams(item, channel)).length, 1);

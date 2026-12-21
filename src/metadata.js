@@ -41,7 +41,8 @@ function slimMeta(m, type) {
   };
 }
 
-export async function search(query, types = ['series', 'movie']) {
+/** Titles matching `query`. A catalog that doesn't answer reads as no matches, unless `strict` (then it throws). */
+export async function search(query, types = ['series', 'movie'], { strict = false } = {}) {
   const q = query.trim();
   if (!q) return [];
   const results = await Promise.all(types.map(async (type) => {
@@ -55,6 +56,7 @@ export async function search(query, types = ['series', 'movie']) {
       if (metas.length) store.cacheSet(key, metas);
       return metas;
     } catch (e) {
+      if (strict) throw e;
       log.warn('search failed', type, q, e.message);
       return [];
     }
@@ -127,18 +129,34 @@ export async function lookupImdb(id, { types = ['series', 'movie'], explicit = f
   throw new Error(`No show or movie with IMDb id ${id}${problems.length ? `: ${problems.join('; ')}` : ''}.`);
 }
 
-/** Full meta for a title, cached for a day. */
+const STALE_RETRY_MS = 10 * 60 * 1000;
+const staleUntil = new Map(); // cache key -> until when its old copy is used without asking the catalog again
+
 /** Metadata fetched before (no network): null for a title we haven't looked up. */
 export function cachedMeta(type, id) {
   return store.cacheGet(`meta:${type}:${id}`, 30 * DAY);
 }
 
+/** Full meta for a title, cached for a day. */
 export async function getMeta(type, id) {
   const key = `meta:${type}:${id}`;
   const cached = store.cacheGet(key, DAY);
   if (cached) return cached;
-  const m = await fetchMeta(type, id);
-  if (!m) throw new Error(`No metadata for ${type} ${id}`);
+  // When the catalog is down (or answers with nothing, as it does at times), the copy from before will do: an
+  // older episode list beats a title missing from the guide. It isn't asked again for a few minutes.
+  const old = store.cacheGet(key, Infinity);
+  if (old && staleUntil.get(key) > Date.now()) return old;
+  let m = null;
+  let error = null;
+  try { m = await fetchMeta(type, id); } catch (e) { error = e; }
+  if (!m) {
+    error ||= new Error(`No metadata for ${type} ${id}`);
+    if (!old) throw error;
+    log.warn(`${error.message}; using what the catalog said before`);
+    staleUntil.set(key, Date.now() + STALE_RETRY_MS);
+    return old;
+  }
+  staleUntil.delete(key);
   const meta = {
     ...slimMeta(m, type),
     description: m.description || '',
@@ -192,13 +210,13 @@ function looseTitle(s) {
   return s.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[:\-–—_,.!'’]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export async function expandWildcard(pattern, types = ['series']) {
+export async function expandWildcard(pattern, types = ['series'], opts = {}) {
   const terms = pattern.split(/[*?]/).map((t) => t.trim()).filter(Boolean);
   if (!terms.length) throw new Error('Wildcard needs at least one word, e.g. "Star Trek*"');
   const query = terms.sort((a, b) => b.length - a.length)[0];
   const strict = globToRegExp(pattern);
   const loose = globToRegExp(looseTitle(pattern));
-  const found = await search(query, types);
+  const found = await search(query, types, opts);
   const seen = new Set();
   return found
     .filter((m) => m.name && (strict.test(m.name) || loose.test(looseTitle(m.name))))

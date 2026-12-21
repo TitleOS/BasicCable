@@ -100,21 +100,30 @@ async function viewGuide() {
   const wrap = h('div', {});
   $view.replaceChildren(h('h1', {}, 'Guide'), h('p', { class: 'sub' }, 'What is on right now, live. Click a program for details and the stream it would pick.'), wrap);
   let data;
+  let tickers = []; // the current drawing's timers: each redraw starts its own
+  let epg = null;
   const load = async () => {
     const t = now();
     data = await api(`/api/guide?from=${t - 30 * MIN}&to=${t + 8 * 60 * MIN}`);
     state.offset = data.serverTime - Date.now();
-    render();
+    if (wrap.isConnected) render(); // unless the user has gone to another page meanwhile
   };
   const render = () => {
+    tickers.forEach(clearInterval);
+    state.timers = state.timers.filter((id) => !tickers.includes(id));
+    const others = new Set(state.timers);
     if (!data.channels.length) {
       wrap.replaceChildren(h('div', { class: 'empty' }, 'No channels yet. ', h('a', { href: '#/channels/new' }, 'Create your first channel'), '.'));
       return;
     }
-    wrap.replaceChildren(nowStrip(data), epgGrid(data));
+    const view = epg?.view(); // where the user scrolled the old grid to
+    epg = epgGrid(data);
+    wrap.replaceChildren(nowStrip(data), epg.el);
+    epg.show(view);
+    tickers = state.timers.filter((id) => !others.has(id));
   };
   await load();
-  state.timers.push(setInterval(load, MIN));
+  if (wrap.isConnected) state.timers.push(setInterval(load, MIN));
 }
 
 /** The second line under a program's title: episode, "Movie", or what a generated channel shows. */
@@ -153,6 +162,10 @@ function nowStrip(data) {
   return strip;
 }
 
+/**
+ * The guide grid: { el, view, show }. `view()` is the time at its left edge if the user scrolled it, null while
+ * it follows the clock; `show(view)`, once it is on the page, scrolls there (or to just before now).
+ */
 function epgGrid(data) {
   const px = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--px-per-min')) || 6;
   const from = data.from, to = data.to;
@@ -191,8 +204,15 @@ function epgGrid(data) {
     const chanCol = rows[0]?.firstChild.offsetWidth || 190;
     line.style.left = `${chanCol + x(now())}px`;
   });
-  requestAnimationFrame(() => { scroll.scrollLeft = Math.max(0, x(now()) - 60); });
-  return h('div', { class: 'epg' }, scroll);
+  let auto = 0; // where it sits by itself
+  return {
+    el: h('div', { class: 'epg' }, scroll),
+    view: () => (Math.abs(scroll.scrollLeft - auto) < 2 ? null : from + (scroll.scrollLeft / px) * MIN),
+    show: (view) => {
+      auto = Math.max(0, x(now()) - 60);
+      scroll.scrollLeft = view == null ? auto : x(view);
+    },
+  };
 }
 
 async function showProgram(channel, it) {
