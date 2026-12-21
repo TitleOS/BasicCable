@@ -1,6 +1,6 @@
 import { store } from './db.js';
 import { log } from './config.js';
-import { fetchJson, cachedMeta } from './metadata.js';
+import { fetchJson, cachedMeta, search } from './metadata.js';
 import { normalizeTitle, namesOtherTitle, namedAfter, yearRange } from './titlematch.js';
 import { broadcastId } from './seasons.js';
 import { titledEpisodes, matchFile, isSameEpisode } from './episodematch.js';
@@ -177,6 +177,26 @@ function ownTitle(item) {
   return { id, type: item.type, names, years: yearRange(meta?.releaseInfo) };
 }
 
+// What releases add to a cartoon's name to tell it from the films or a live-action show.
+const ANIMATED = ['the animated series', 'animated series', 'tas'];
+
+/**
+ * More names for a show, when releases call it by them: X-Men (1992) is mostly released as "X-Men The Animated
+ * Series". Not when the catalog has another show by that full name, as with Star Trek or Spider-Man.
+ */
+export async function animatedNames(own, streams, find = search) {
+  if (own.type !== 'series') return [];
+  const more = own.names.flatMap((n) => ANIMATED.map((a) => `${n} ${a}`));
+  if (!namedAfter(streams, { ...own, names: more }).size) return [];
+  for (const name of own.names) {
+    const full = `${name} ${ANIMATED[0]}`;
+    const shows = await find(full, ['series']);
+    if (!shows.length) return []; // the catalog didn't answer, so we can't tell
+    if (shows.some((s) => s.id !== own.id && normalizeTitle(s.name || '') === full)) return [];
+  }
+  return more;
+}
+
 const MAX_HOPS = 3; // other episode numbers tried when a release counts differently
 
 /**
@@ -268,6 +288,7 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
     for (let i = streams.length - 1; i >= 0; i--) {
       if (namesOtherTitle(streams[i], own, titles)) { streams.splice(i, 1); otherTitle++; }
     }
+    own.names.push(...await animatedNames(own, streams));
   }
   const settings = store.getSettings();
   const rank = (list) => rankStreams(list, channel, settings.preferKeywords || [], settings.blockKeywords || [], own);

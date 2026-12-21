@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'st-picker-'));
-const { parseResolution, resolutionOrder, rankStreams, addonBase } = await import('../src/picker.js');
+const { parseResolution, resolutionOrder, rankStreams, addonBase, animatedNames } = await import('../src/picker.js');
 
 const s = (name, title, extra = {}) => ({ name, title, url: `https://cdn.example/${encodeURIComponent(title)}`, ...extra });
 
@@ -208,4 +208,33 @@ test('rankStreams puts releases named after the title ahead of the rest, at any 
   assert.equal(order(list.slice(0, 2)).length, 2, 'the others stay as a fallback');
   assert.equal(order([...list, s('[TB⚡] Comet 480p', 'TM.Superfan.S01E05.480p.mkv')], ['Superfan'])[0], 'TM.Superfan.S01E05.480p.mkv', 'preferred words still win');
   assert.equal(rankStreams(list, { resolution: 1080, options: {} })[0].stream.title, 'The.Middleman.S01E05.1080p.mkv', 'no title given: as before');
+});
+
+test('"The Animated Series" after a show\'s name is the same show, unless the catalog has another by that name', async () => {
+  const xmen = { id: 'tt0103584', type: 'series', names: ['x men'], years: [1992, 1997] };
+  const list = [
+    s('[TB+] Torrentio 480p', 'X-Men.[The.Animated.Series].S05E05.480p.mkv'),
+    s('[TB+] Torrentio 1080p', 'X-Men.The.Animated.Series.S05E05.Longshot.1080p.UPSCALED.mkv'),
+    s('[TB+] Torrentio 720p', 'X-Men TAS (1992) Season 1-5 720p'),
+    s('[TB+] Torrentio 1080p', 'X-Men.Evolution.S01E05.1080p.mkv'),
+  ];
+  const asked = [];
+  const catalog = (shows) => async (q, types) => { asked.push([q, types]); return shows; };
+  const only = catalog([{ id: 'tt0103584', name: 'X-Men' }, { id: 'tt0112175', name: 'Spider-Man: The Animated Series' }]);
+  const names = [...xmen.names, ...await animatedNames(xmen, list, only)];
+  assert.deepEqual(asked, [['x men the animated series', ['series']]]);
+  const order = (own) => rankStreams(list, { resolution: 1080, options: {} }, [], [], own).map((r) => `${r.resolution}${r.score[1] ? ' other' : ''}`);
+  assert.deepEqual(order(xmen), ['480', '1080 other', '1080 other', '720 other']);
+  assert.deepEqual(order({ ...xmen, names }), ['1080', '720', '480', '1080 other']);
+
+  // Star Trek: The Animated Series is a show of its own; and without an answer we can't tell.
+  const trek = { id: 'tt0060028', type: 'series', names: ['star trek'], years: [1966, 1969] };
+  const tas = [s('[TB+] Torrentio 1080p', 'Star.Trek.The.Animated.Series.S01E01.1080p.mkv')];
+  assert.deepEqual(await animatedNames(trek, tas, catalog([{ id: 'tt0069637', name: 'Star Trek: The Animated Series' }])), []);
+  assert.deepEqual(await animatedNames(trek, tas, catalog([])), []);
+  // Nothing to look up when no release says so, nor for a film.
+  asked.length = 0;
+  assert.deepEqual(await animatedNames(trek, [s('[TB+] Torrentio 1080p', 'Star.Trek.S01E01.1080p.mkv')], only), []);
+  assert.deepEqual(await animatedNames({ ...xmen, type: 'movie' }, list, only), []);
+  assert.equal(asked.length, 0);
 });
