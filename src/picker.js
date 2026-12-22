@@ -1,9 +1,9 @@
 import { store } from './db.js';
 import { log } from './config.js';
-import { fetchJson, cachedMeta, search } from './metadata.js';
-import { normalizeTitle, namesOtherTitle, namedAfter, yearRange } from './titlematch.js';
+import { fetchJson, cachedMeta, getMeta, search } from './metadata.js';
+import { normalizeTitle, namesOtherTitle, namedAfter, yearRange, countriesOf, releaseOrigin, isOthersCountry, isLesserNamesake } from './titlematch.js';
 import { broadcastId } from './seasons.js';
-import { titledEpisodes, matchFile, isSameEpisode } from './episodematch.js';
+import { titledEpisodes, matchFile, isSameEpisode, whichNamesake } from './episodematch.js';
 
 export const RESOLUTIONS = [2160, 1440, 1080, 720, 576, 480];
 
@@ -94,7 +94,8 @@ function hdrRank(hdr, opts, avoidDV) {
  * among preferred releases the usual resolution rules still apply. `block` lists release words (e.g. "YIFY")
  * that are never used, on any channel. HDR preferences only reorder releases of the same resolution.
  * `own` is the title wanted (see ownTitle): releases that clearly name it go ahead of those that don't, at any
- * resolution, so "The Middleman" only airs as The Middle when nothing better plays.
+ * resolution, so "The Middleman" only airs as The Middle when nothing better plays. When a better-known show has the same
+ * name, releases that are clearly ours go ahead of those that don't say, preferred words or not.
  */
 export function rankStreams(streams, channel, prefer = [], block = [], own = null) {
   const order = resolutionOrder(channel.resolution || 1080, channel.fallback);
@@ -105,6 +106,8 @@ export function rankStreams(streams, channel, prefer = [], block = [], own = nul
   const preferred = prefer.map((k) => String(k).trim().toLowerCase()).filter(Boolean);
 
   const named = own && namedAfter(streams, own, prefer);
+  const sure = new Set(own && isLesserNamesake(own) ? streams.filter((s) => whichNamesake(s, own) === 'own') : []);
+  const titleRank = (s) => (sure.size ? (sure.has(s) ? 0 : named.has(s) ? 1 : 2) : !named || named.has(s) ? 0 : 1);
 
   const out = [];
   streams.forEach((s, i) => {
@@ -116,7 +119,7 @@ export function rankStreams(streams, channel, prefer = [], block = [], own = nul
     const lower = text.toLowerCase();
     if (exclude.some((k) => lower.includes(k))) return;
     if (blocked.some((re) => re.test(text))) return;
-    const isPreferred = preferred.some((k) => lower.includes(k));
+    const isPreferred = preferred.some((k) => lower.includes(k)) && (!sure.size || sure.has(s));
     const resolution = parseResolution(text);
     const rank = resolution ? order.indexOf(resolution) : order.length;
     const hdr = parseHdr(text);
@@ -132,7 +135,7 @@ export function rankStreams(streams, channel, prefer = [], block = [], own = nul
       addon: s._addon,
       preferred: isPreferred,
       hdr,
-      score: [isPreferred ? 0 : 1, !named || named.has(s) ? 0 : 1, rank, hdrRank(hdr, opts, avoidDV), avoidDV && dv ? 1 : 0, CACHED.test(text) ? 0 : 1, i],
+      score: [isPreferred ? 0 : 1, titleRank(s), rank, hdrRank(hdr, opts, avoidDV), avoidDV && dv ? 1 : 0, CACHED.test(text) ? 0 : 1, i],
     });
   });
   out.sort((a, b) => {
@@ -203,16 +206,18 @@ const KNOWN_MS = 10 * 60 * 1000;
 function knownTitles() {
   if (known && Date.now() - known.at < KNOWN_MS) return known.map;
   const map = new Map();
-  const rows = store.all(`SELECT meta_id AS id, title FROM epg GROUP BY meta_id
-    UNION SELECT meta_id, title FROM history GROUP BY meta_id
-    UNION SELECT ref, name FROM sources WHERE kind IN ('series', 'movie')`);
+  const shows = new Set();
+  const rows = store.all(`SELECT meta_id AS id, title, type FROM epg GROUP BY meta_id
+    UNION SELECT meta_id, title, type FROM history GROUP BY meta_id
+    UNION SELECT ref, name, kind FROM sources WHERE kind IN ('series', 'movie')`);
   for (const r of rows) {
     const name = normalizeTitle(r.title || '');
     if (!name) continue;
     if (!map.has(name)) map.set(name, new Set());
     map.get(name).add(r.id);
+    if (r.type === 'series') shows.add(r.id);
   }
-  known = { at: Date.now(), map };
+  known = { at: Date.now(), map, shows };
   return map;
 }
 
@@ -242,6 +247,47 @@ export async function animatedNames(own, streams, find = search) {
     if (shows.some((s) => s.id !== own.id && normalizeTitle(s.name || '') === full)) return [];
   }
   return more;
+}
+
+const MAX_NAMESAKES = 4;
+const NAMESAKES_MS = 10 * 1000; // a slow catalog doesn't hold up a channel for longer than this
+
+/**
+ * Other shows with this very name, to tell their releases from ours: those the server plays, and, when some release
+ * gives a country or a year that isn't ours, those in the catalog. Adds to `own` what whichNamesake needs.
+ */
+export async function addNamesakes(own, streams, item, { find = search, meta = getMeta } = {}) {
+  if (own.type !== 'series') return;
+  const inTime = (promise, instead) => {
+    let timer;
+    const late = new Promise((r) => { timer = setTimeout(() => r(instead()), NAMESAKES_MS); });
+    return Promise.race([promise.catch(instead), late]).finally(() => clearTimeout(timer));
+  };
+  const titles = knownTitles();
+  const ids = new Set(own.names.flatMap((n) => [...(titles.get(n) || [])]).filter((id) => known.shows.has(id)));
+  const elsewhere = streams.some((s) => {
+    const { country, year } = releaseOrigin(s, own);
+    return country || (year && own.years && (year < own.years[0] - 1 || year > own.years[1] + 1));
+  });
+  if (elsewhere) {
+    const found = await Promise.all(own.names.map((n) => inTime(find(n, ['series']), () => [])));
+    for (const s of found.flat()) if (own.names.includes(normalizeTitle(s.name || ''))) ids.add(s.id);
+  }
+  ids.delete(own.id);
+  if (!ids.size) return;
+
+  const about = async (id) => {
+    const m = await inTime(meta('series', id, { withCountry: true }), () => cachedMeta('series', id));
+    return m && { id, years: yearRange(m.releaseInfo), countries: countriesOf(m.country), popularity: m.popularity ?? null, episodes: titledEpisodes(m.videos) };
+  };
+  const [self, ...others] = await Promise.all([own.id, ...[...ids].slice(0, MAX_NAMESAKES)].map(about));
+  own.others = others.filter(Boolean);
+  own.countries = self?.countries || [];
+  own.popularity = self?.popularity ?? null;
+  own.episodes = self?.episodes || [];
+  own.episode = own.episodes.find((e) => e.id === item.video_id) || null;
+  own.years ||= self?.years || null;
+  if (own.countries.length) own.tags = new Set(own.countries.filter((c) => !isOthersCountry(c, own)));
 }
 
 const MAX_HOPS = 3; // other episode numbers tried when a release counts differently
@@ -334,6 +380,13 @@ export async function findStreams(item, channel, { fresh = false } = {}) {
     const titles = knownTitles();
     for (let i = streams.length - 1; i >= 0; i--) {
       if (namesOtherTitle(streams[i], own, titles)) { streams.splice(i, 1); otherTitle++; }
+    }
+    // And with the files of every show that has the same name (the American The Office for the Australian one).
+    await addNamesakes(own, streams, item);
+    if (own.others?.length) {
+      const ours = streams.filter((s) => whichNamesake(s, own) !== 'other');
+      otherTitle += streams.length - ours.length;
+      streams = ours;
     }
     own.names.push(...await animatedNames(own, streams));
   }

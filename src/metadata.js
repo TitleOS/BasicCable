@@ -137,11 +137,11 @@ export function cachedMeta(type, id) {
   return store.cacheGet(`meta:${type}:${id}`, 30 * DAY);
 }
 
-/** Full meta for a title, cached for a day. */
-export async function getMeta(type, id) {
+/** Full meta for a title, cached for a day. `withCountry`: a copy kept from before countries (and popularity) were won't do. */
+export async function getMeta(type, id, { withCountry = false } = {}) {
   const key = `meta:${type}:${id}`;
   const cached = store.cacheGet(key, DAY);
-  if (cached) return cached;
+  if (cached && (!withCountry || cached.country != null)) return cached;
   // When the catalog is down (or answers with nothing, as it does at times), the copy from before will do: an
   // older episode list beats a title missing from the guide. It isn't asked again for a few minutes.
   const old = store.cacheGet(key, Infinity);
@@ -162,6 +162,8 @@ export async function getMeta(type, id) {
     description: m.description || '',
     runtime: parseRuntime(m.runtime),
     released: m.released || null,
+    country: m.country || '',
+    popularity: Number.isFinite(m.popularity) ? m.popularity : null,
     videos: (m.videos || []).map((v) => ({
       id: v.id,
       season: v.season,

@@ -2,7 +2,7 @@
 // The Office "Superfan" files split "Weight Loss" in two, so their S05E02 is "Weight Loss Part 2" while the guide's
 // is "Business Ethics". Many file names carry the episode's title, and that settles which episode it is.
 
-import { normalizeTitle, RELEASE_TAG } from './titlematch.js';
+import { normalizeTitle, RELEASE_TAG, releaseOrigin, isOthersCountry } from './titlematch.js';
 import { fileEpisodes } from './lengths.js';
 
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|ts|m2ts|webm|mov|wmv)$/i;
@@ -82,3 +82,38 @@ export function matchFile(stream, own, episodes) {
 
 /** A file found under another number is only used when it names this very episode, and not a later part of it. */
 export const isSameEpisode = (m, own) => m.match === 'own' && (own.part ?? 1) === (m.part ?? (own.part == null ? 1 : null));
+
+/** The episode of this list that a stream's file name carries the title of, or null. */
+function episodeNamed(stream, episodes) {
+  return matchFile(stream, { base: '\0' }, episodes).episode || null;
+}
+
+/**
+ * Several shows can share a name (The Office: American, British, Australian), and an addon may answer for one with
+ * the files of all. Which one is this stream's? 'own', 'other', or 'unknown' when nothing in its names tells.
+ * own: { names, years, countries, season, episode, episodes, others }: the title (see ownTitle), the episode wanted
+ * and the show's list, both from titledEpisodes() (episode null if it isn't listed), and the shows sharing its name:
+ * [{ years, countries, episodes }].
+ */
+export function whichNamesake(stream, own) {
+  const { country, year } = releaseOrigin(stream, own);
+  const foreign = !!country && isOthersCountry(country, own);
+  const theirs = own.others.some((o) => {
+    const e = episodeNamed(stream, o.episodes);
+    return e && (own.episode == null || e.season === own.episode.season);
+  });
+  // Our episode's title settles it, unless another show has one called the same.
+  const ours = !!own.episode && matchFile(stream, own.episode, own.episodes).match === 'own';
+  if (ours && !theirs) return 'own';
+  if (foreign) return 'other';
+  if (country && own.countries?.includes(country)) return 'own';
+  const within = (years) => !!years && year >= years[0] - 1 && year <= years[1] + 1;
+  if (year != null) {
+    const other = own.others.some((o) => within(o.years));
+    if (year === own.years?.[0] || (within(own.years) && !other)) return 'own';
+    if (!within(own.years) && other) return 'other';
+  }
+  // A title only the other show has. Not when we don't know what ours is called ("Episode 1").
+  if (theirs && !ours && own.episode && !GENERIC.test(own.episode.base) && !/^episode\b/.test(own.episode.base)) return 'other';
+  return ours ? 'own' : 'unknown';
+}

@@ -81,8 +81,21 @@ export function namesOtherTitle(stream, own, known) {
   return elsewhere;
 }
 
-// Words that may follow a title without making it another one: the US version, and editions of the same thing.
-const SAME_TITLE = /^(?:us|usa|extended|uncut|unrated|uncensored|directors|theatrical|final|special|collectors|anniversary|edition|cut|version|remastered|restored|imax|hdr|sdr|hd)$/;
+// Countries that releases add to a name several shows share ("The.Office.AU", "Ghosts (UK)"), by the catalog's name.
+// Not the ones that are as likely to say which language a release is dubbed in ("PL", "FR").
+const COUNTRIES = {
+  'united states': 'US', us: 'US', usa: 'US', 'united kingdom': 'UK', uk: 'UK', australia: 'AU', au: 'AU', aus: 'AU',
+  'new zealand': 'NZ', nz: 'NZ', canada: 'CA', india: 'IN', ireland: 'IE',
+};
+const countryOf = (word) => (Object.hasOwn(COUNTRIES, word) ? COUNTRIES[word] : null);
+
+/** "United States, Australia" -> ['US', 'AU']; a country without a tag of its own keeps its name. */
+export function countriesOf(text) {
+  return [...new Set(String(text || '').split(',').map(normalizeTitle).filter(Boolean).map((c) => countryOf(c) || c))];
+}
+
+// Words that may follow a title without making it another one: editions of the same thing. (Countries: see sameTitle.)
+const SAME_TITLE = /^(?:extended|uncut|unrated|uncensored|directors|theatrical|final|special|collectors|anniversary|edition|cut|version|remastered|restored|imax|hdr|sdr|hd)$/;
 const EPISODE_TAG = /^(?:s\d|\d{1,2}x\d|season|episode)/;
 
 /** How many of `words` spell out `name`, spacing aside ("stargate sg1" is "stargate sg 1"); 0 when they don't. */
@@ -96,22 +109,30 @@ function wordsOfTitle(words, name) {
   return 0;
 }
 
+/** The words of a release name, brackets included only when they hold a year or a country. */
+function releaseWords(text) {
+  return normalizeTitle(String(text).trim().replace(VIDEO_EXT, '')
+    .replace(/^[^\p{L}\p{N}([]+/u, '')
+    .replace(/^(?:\[[^\]]*\]\s*)+/, '')
+    .replace(/^www\.\S+[\s-]*/i, '') // "www.site.org - Title"
+    // Brackets after the title hold its year or country, or another name for it.
+    .replace(/[([]([^)\]]*)[)\]]/g, (_, t) => (/^\s*(?:19|20)\d{2}\b/.test(t) || countryOf(t.trim().toLowerCase()) ? ` ${t} ` : ' ')))
+    .replace(/\bu s\b/g, 'us').replace(/\bu k\b/g, 'uk').split(' ').filter(Boolean);
+}
+
+/** May this word follow the title? The show's own country may (own.tags); "US" does when we don't know that. */
+const sameTitle = (word, own) => SAME_TITLE.test(word) || (own.tags ? own.tags.has(countryOf(word)) : countryOf(word) === 'US');
+
 /**
  * Does a release name open with one of the title's names, and go on with a year, an edition or a release tag?
  * Null when it doesn't, else { year }: the year that follows the title, or null without one.
  */
 function opensWithTitle(text, own, editions) {
-  const words = normalizeTitle(String(text).trim().replace(VIDEO_EXT, '')
-    .replace(/^[^\p{L}\p{N}([]+/u, '')
-    .replace(/^(?:\[[^\]]*\]\s*)+/, '')
-    .replace(/^www\.\S+[\s-]*/i, '') // "www.site.org - Title"
-    // Brackets after the title hold its year or country, or another name for it.
-    .replace(/[([]([^)\]]*)[)\]]/g, (_, t) => (/^\s*(?:(?:19|20)\d{2}\b.*|usa?)\s*$/i.test(t) ? ` ${t} ` : ' ')))
-    .replace(/\bu s\b/g, 'us').split(' ').filter(Boolean);
+  const words = releaseWords(text);
   for (const name of own.names) {
     const n = wordsOfTitle(words, name);
     let i = n;
-    while (n && i < words.length && (SAME_TITLE.test(words[i]) || editions.has(words[i]))) i++;
+    while (n && i < words.length && (sameTitle(words[i], own) || editions.has(words[i]))) i++;
     if (!n) continue;
     if (YEAR.test(words[i])) {
       // Two years in a row, or one still to come: the first belongs to a longer title ("Blade Runner 2049").
@@ -146,3 +167,42 @@ export function namedAfter(streams, own, editions = []) {
   }
   return new Set(named.keys());
 }
+
+/** The country and year a stream's names give right after the title: { country, year }, each null without one. */
+export function releaseOrigin(stream, own) {
+  const out = { country: null, year: null };
+  for (const text of releaseNames(stream)) {
+    const words = releaseWords(text);
+    for (const name of own.names) {
+      const n = wordsOfTitle(words, name);
+      if (!n) continue;
+      for (const w of words.slice(n)) {
+        if (countryOf(w)) out.country ??= countryOf(w);
+        else if (YEAR.test(w)) out.year ??= Number(w);
+        else if (!SAME_TITLE.test(w)) break;
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+const startsBefore = (a, b) => !!a.years && !!b.years && a.years[0] < b.years[0];
+
+/**
+ * Does a country after the title point at another show of that name? When one of them is from there and ours isn't;
+ * or ours is too, among others, but an older show is from there alone: the Australian The Office is listed as made in
+ * the United States and Australia, and "The.Office.US" is still the American one.
+ */
+export function isOthersCountry(country, own) {
+  if (!own.countries?.length) return false;
+  if (!own.countries.includes(country)) return own.others.some((o) => o.countries.includes(country));
+  return own.countries.length > 1 && own.others.some((o) => o.countries.length === 1 && o.countries[0] === country && startsBefore(o, own));
+}
+
+/**
+ * Is another show of our name better known (or older, when the catalog doesn't say)? Then a release that doesn't say
+ * which one it is, "The.Office.S01E01", is probably that show.
+ */
+export const isLesserNamesake = (own) => (own.others || []).some((o) => (
+  o.popularity != null && own.popularity != null ? o.popularity > own.popularity : startsBefore(o, own)));
