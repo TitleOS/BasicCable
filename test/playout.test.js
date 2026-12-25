@@ -31,6 +31,34 @@ test('a copied video with keyframes too far apart stops at the long segment, whi
   assert.deepEqual(left.sort(), r.segments.map((s) => s.name).sort(), 'the long segment and anything after it were deleted');
 });
 
+test('a run that delivers no video adds nothing to the playlist', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
+  const { ChannelRunner } = await import('../src/playout.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-empty-'));
+  const src = path.join(dir, 'short.mkv');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=25:duration=8',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '50', src]);
+  const r = Object.create(ChannelRunner.prototype);
+  Object.assign(r, { channelId: 0, dir, segments: [], programs: new Map(), cancelled: new Set(), program: 0, nextSeq: 0,
+    contentTotal: 0, maxTarget: 6, visible: 0, timeBase: null, waiters: [], stopped: false });
+  r.pruneFiles = () => {};
+  const run = (...seek) => r.runFfmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', ...seek, '-i', src, '-map', '0:v:0',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '50']);
+  // Read from past its end, as when a debrid link gives an early end of file: ffmpeg exits cleanly with an empty segment.
+  const first = await run('-ss', '60');
+  assert.deepEqual([first.code, first.seconds, r.segments.length], [0, 0, 0]);
+  assert.ok(!r.anchored, 'the channel has not started yet');
+  await run();
+  const before = r.segments.length;
+  assert.ok(before > 0);
+  await run('-ss', '60');
+  assert.equal(r.segments.length, before);
+  await run();
+  assert.ok(r.segments.every((s) => s.duration > 0 && fs.statSync(path.join(dir, s.name)).size > 0));
+  assert.deepEqual(r.segments.map((s) => s.seq), r.segments.map((_, i) => i), 'no gap in the numbering');
+  assert.deepEqual(r.segments.filter((s) => s.disc).map((s) => s.program), [4], 'one break, where the next video starts');
+  assert.ok(!fs.existsSync(path.join(dir, 'p1_00000.ts')) && !fs.existsSync(path.join(dir, 'p3_00000.ts')));
+});
+
 test('the timeline starts with the first segment, and 30s of video is published straight away', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
   const { ChannelRunner } = await import('../src/playout.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tune-'));

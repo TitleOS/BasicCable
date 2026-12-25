@@ -789,6 +789,12 @@ export class ChannelRunner {
             proc.kill('SIGKILL');
             break;
           }
+          // A source that delivers nothing still leaves a segment: no bytes, no length. Players stall on it for
+          // good, even with proper video after it.
+          if (!(seg.duration > 0)) {
+            this.deleteSegmentFiles({ name: seg.name, program: n, index });
+            continue;
+          }
           // The channel's timeline starts when its first video exists, not when it began looking for it: time
           // spent connecting and seeking would otherwise come out of the players' cushion.
           if (!this.anchored) {
