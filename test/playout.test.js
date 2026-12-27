@@ -107,6 +107,56 @@ test('the live playlist lists a minute of video even when segments are 2s, and k
   assert.equal(long.filter((s) => !s.deleted).length, 13);
 });
 
+test('copied H.265 loses its Dolby Vision data on channels that prefer HDR10, and only there', async () => {
+  const { ChannelRunner, copyFilter } = await import('../src/playout.js');
+  const dv = (dv_profile) => ({ codec_name: 'hevc', side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile }] });
+  const drop = ['-bsf:v', 'filter_units=remove_types=62-63'], keep = ['-bsf:v', 'hevc_metadata'];
+  assert.deepEqual(copyFilter(dv(8), true), drop);
+  assert.deepEqual(copyFilter(dv(7), true), drop);
+  assert.deepEqual(copyFilter({ codec_name: 'hevc' }, true), drop, 'the file does not have to say so');
+  assert.deepEqual(copyFilter(dv(5), true), keep, 'no HDR10 picture underneath');
+  assert.deepEqual(copyFilter(dv(8), false), keep);
+  assert.deepEqual(copyFilter({ codec_name: 'h264' }, true), []);
+  const r = Object.create(ChannelRunner.prototype);
+  const args = (options, opts) => r.mainArgs({ url: 'http://x/y' }, { video: dv(8), audio: [] }, { options }, 0, 60, null, opts).join(' ');
+  assert.match(args({ preferHdr10: true }), /-c:v copy -bsf:v filter_units=remove_types=62-63/);
+  assert.match(args({}), /-c:v copy -bsf:v hevc_metadata/, 'off by default');
+  assert.match(args({ preferHdr: true, avoidDolbyVision: true }), /-c:v copy -bsf:v hevc_metadata/);
+  assert.match(args({ preferHdr10: true, avoidDolbyVision: false }), /-c:v copy -bsf:v hevc_metadata/);
+  assert.doesNotMatch(args({ preferHdr10: true }, { transcode: true }), /-bsf/);
+});
+
+const hasX265 = (() => { try { return /libx265/.test(execFileSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return false; } })();
+
+test('copied H.265 whose decoder settings change along the way still shows the same picture', { skip: !hasX265 && 'ffmpeg with libx265 not installed' }, async () => {
+  const { copyFilter } = await import('../src/playout.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-hevc-'));
+  const ff = (...args) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', ...args], { encoding: 'utf8', cwd: dir });
+  // Two encodes with different settings, joined: the file's header has the first one's, the second carries its own.
+  for (const [name, qp] of [['a', 12], ['b', 40]]) {
+    ff('-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25:duration=3', '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-x265-params', `log-level=none:repeat-headers=1:keyint=25:bframes=0:${qp === 40 ? 'sign-hide=1:qp=40:cbqpoffs=6' : 'qp=12'}`, `${name}.hevc`);
+  }
+  fs.writeFileSync(path.join(dir, 'both.hevc'), Buffer.concat(['a', 'b'].map((n) => fs.readFileSync(path.join(dir, `${n}.hevc`)))));
+  ff('-framerate', '25', '-i', 'both.hevc', '-c', 'copy', 'both.mkv');
+  const frames = (file) => ff('-i', file, '-map', '0:v', '-f', 'framemd5', '-').split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split(',').at(-1).trim());
+  const source = frames('both.mkv');
+  assert.equal(source.length, 150);
+  // Sets of decoder settings (unit type 32 starts one) in the video: one per keyframe, 6 in all. ffmpeg 7 puts its
+  // repeat after the video's own, which garbles the picture; ffmpeg 8 puts it before, which only shows in the count.
+  const settings = (file) => {
+    const b = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', file, '-c', 'copy', '-f', 'hevc', '-'], { cwd: dir, maxBuffer: 1 << 26 });
+    let n = 0;
+    for (let i = b.indexOf('000001', 0, 'hex'); i >= 0; i = b.indexOf('000001', i + 3, 'hex')) if (((b[i + 3] >> 1) & 63) === 32) n++;
+    return n;
+  };
+  for (const allow of [true, false]) {
+    ff('-y', '-i', 'both.mkv', '-map', '0:v:0', '-c:v', 'copy', ...copyFilter({ codec_name: 'hevc' }, !allow), '-f', 'mpegts', 'out.ts');
+    assert.deepEqual(frames('out.ts'), source);
+    assert.equal(settings('out.ts'), 6, 'the settings are not repeated');
+  }
+});
+
 test('an MP4 reads its text subtitles over their own connection; other files and burned-in tracks do not', async () => {
   const { ChannelRunner } = await import('../src/playout.js');
   const r = Object.create(ChannelRunner.prototype);

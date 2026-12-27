@@ -108,6 +108,20 @@ function pickAudio(audio, lang) {
 // ---------------------------------------------------------------------------
 // Channel runner: one ffmpeg chain per channel, shared by every viewer
 
+/**
+ * ffmpeg arguments that clean up H.265 video that's copied. Without a filter, ffmpeg repeats the file's own decoder
+ * settings after the ones the video carries at a keyframe; where those have changed since the file's start (x265 can
+ * do that), the picture is garbage until the next keyframe. Any filter that rewrites the video stops that.
+ * With `noDolbyVision` (channels that prefer HDR10 and avoid Dolby Vision), this one also drops the Dolby Vision data
+ * (unit types 62 and 63), leaving the HDR10 picture underneath. File names don't always say it's there.
+ * A profile 5 file has no such picture, so it keeps its data.
+ */
+export function copyFilter(video, noDolbyVision) {
+  if (video?.codec_name !== 'hevc') return [];
+  const dv = (video.side_data_list || []).find((d) => d.dv_profile != null);
+  return ['-bsf:v', noDolbyVision && dv?.dv_profile !== 5 ? 'filter_units=remove_types=62-63' : 'hevc_metadata'];
+}
+
 export class ChannelRunner {
   constructor(channelId) {
     this.channelId = Number(channelId);
@@ -698,7 +712,7 @@ export class ChannelRunner {
       args.push('-c:v', 'libx264', '-preset', BURN_PRESET, '-crf', '21', '-maxrate', '10M', '-bufsize', '20M',
         '-force_key_frames', 'expr:gte(t,n_forced*2)', '-sc_threshold', '0');
     } else {
-      args.push('-map', '0:v:0', '-c:v', 'copy');
+      args.push('-map', '0:v:0', '-c:v', 'copy', ...copyFilter(info.video, !!opts.preferHdr10 && opts.avoidDolbyVision !== false));
     }
     if (audioIdx != null) args.push('-map', `0:a:${audioIdx}`);
     if (audioIdx != null) {
