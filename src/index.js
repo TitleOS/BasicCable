@@ -119,7 +119,7 @@ server.listen(config.port, config.host, async () => {
   startReaper();
   startHistory();
   startCommercials();
-  startMusic(store.listChannels().map((c) => c.options?.utility?.music).filter(Boolean));
+  startMusic(store.listChannels().map((c) => c.options?.utility?.music).filter((m) => m && m !== 'none'));
   startScheduler();
   startPrefetcher();
   // Clean up any guide items an older build stretched too far.

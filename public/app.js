@@ -269,7 +269,7 @@ async function viewChannels(id) {
     editor.append(channelForm(ch),
       h('div', { class: 'panel' }, h('h2', {}, 'Generated channel'),
         h('p', { class: 'hint' }, 'This channel is drawn live by Basic Cable, so it has no pool, time slots or commercial breaks. ',
-          `Its settings (${{ news: 'sources and feeds', sports: 'state, teams, more sports, over-the-air channels' }[ch.options.utility.kind] || 'place, forecast length, units'}) are on the `, h('a', { href: '#/utilities' }, 'Utilities'), ' page.')),
+          `Its settings (${{ news: 'sources and feeds', sports: 'state, teams, more sports, over-the-air channels', aircraft: 'tar1090 address, style, range, labels, music' }[ch.options.utility.kind] || 'place, forecast length, units'}) are on the `, h('a', { href: '#/utilities' }, 'Utilities'), ' page.')),
       dangerPanel(ch));
     return;
   }
@@ -724,6 +724,7 @@ function utilityPanel(u) {
   const news = u.kind === 'news';
   const sports = u.kind === 'sports';
   const sp = sports ? sportsSettings(u) : null;
+  const pr = u.kind === 'aircraft' ? aircraftSettings(u, field) : null;
   const f = {
     enabled: h('input', { type: 'checkbox', checked: u.enabled }),
     number: h('input', { type: 'number', min: 1, value: u.channel?.number ?? '', placeholder: 'auto', style: { width: '110px' } }),
@@ -747,6 +748,7 @@ function utilityPanel(u) {
       body.sources = Object.fromEntries(Object.entries(f.sources).map(([k, el]) => [k, el.checked]));
       body.feeds = f.feeds.value.split('\n').map((s) => s.trim()).filter(Boolean);
     } else if (sports) Object.assign(body, sp.body());
+    else if (pr) Object.assign(body, pr.body());
     else Object.assign(body, { place: f.place.value, days: Number(f.days.value), units: f.units.value });
     const r = await api(`/api/utilities/${u.kind}`, { method: 'PUT', body });
     if (r.rejected?.length) {
@@ -760,7 +762,9 @@ function utilityPanel(u) {
     const s = (u.sources || []).find((x) => x.key === key);
     return !s || !s.checked ? '' : s.error ? ` · not answering: ${s.error}` : ` · ${s.count} headline${s.count === 1 ? '' : 's'}`;
   };
-  const settings = sports
+  const settings = pr
+    ? [...pr.fields, field('Channel number', f.number, 'Leave empty to take the next free number'), field('Channel name', f.name)]
+    : sports
     ? [...sp.fields, field('Channel number', f.number, 'Leave empty to take the next free number'), field('Channel name', f.name)]
     : news
     ? [h('div', { class: 'field' }, 'Sources',
@@ -789,6 +793,7 @@ function utilityPanel(u) {
     h('p', { class: 'hint', style: { marginBottom: '12px' } }, u.description),
     h('div', { class: 'grid-form' }, ...settings),
     sports ? sp.below : null,
+    pr ? pr.below : null,
     resolved,
     news ? h('p', { class: 'hint', style: { marginTop: '10px' } }, 'The background is Bing\'s picture of the day (the last eight, one per song, each with its credit). The music plays about 9 dB below the weather channel.') : null,
     m ? h('div', { class: 'field', style: { marginTop: '12px' } }, `Music: ${m.name}`,
@@ -799,6 +804,53 @@ function utilityPanel(u) {
       h('span', { class: 'spacer' }),
       m ? h('button', { class: 'btn ghost', onclick: (e) => rescan(e.currentTarget) }, 'Rescan music') : null,
       h('button', { class: 'btn primary', onclick: (e) => save(e.currentTarget) }, 'Save')));
+}
+
+/** The plane radar's settings: the tracker, the look, what to show at each plane. Returns { fields, below, body }. */
+function aircraftSettings(u, field) {
+  const c = u.config || {};
+  const choices = u.aircraft?.choices || {};
+  const pick = (key) => h('select', {}, (choices[key] || []).map(([v, l]) => h('option', { value: v, selected: v === String(c[key]) }, l)));
+  const selects = Object.fromEntries(['look', 'range', 'label', 'detail', 'trails', 'music'].map((k) => [k, pick(k)]));
+  const switches = Object.fromEntries([
+    ['rotate', 'Change the style with each song'],
+    ['altitudeColors', 'Color planes by altitude'],
+    ['hideGround', 'Hide planes on the ground'],
+    ['military', 'Mark military planes'],
+    ['spotlight', 'Show one plane at a time in detail'],
+    ['sweep', 'Turning beam (radar style only; takes more CPU)'],
+    ['hideHome', 'Hide the marker at your location'],
+  ].map(([k, label]) => [k, { el: h('input', { type: 'checkbox', checked: !!c[k] }), label }]));
+  const url = h('input', { type: 'text', value: c.url || '', placeholder: 'e.g. 192.168.1.20 or http://192.168.1.20:8080' });
+  const coord = (v, hint) => h('input', { type: 'text', inputmode: 'decimal', value: v ?? '', placeholder: hint });
+  const lat = coord(c.place?.lat, c.antenna ? 'from tar1090' : 'e.g. 40.7128');
+  const lon = coord(c.place?.lon, c.antenna ? 'from tar1090' : 'e.g. -74.0060');
+  const alt = (v) => h('input', { type: 'number', min: 0, step: 500, value: v ?? '', placeholder: 'any' });
+  const minAlt = alt(c.minAlt);
+  const maxAlt = alt(c.maxAlt);
+  return {
+    fields: [
+      field('tar1090 address', url, 'Its IP address is enough if it uses one of the usual ports. It is checked when you save.'),
+      field('Style', selects.look),
+      field('Range', selects.range, 'How far from you the picture reaches, up and down.'),
+      field('Label planes with', selects.label, 'The registration number is always shown below it. The flag is where the plane is registered.'),
+      field('Under the registration', selects.detail, 'Automatic: altitude on the maps, altitude and speed on the radar.'),
+      field('Trails', selects.trails),
+      field('Latitude', lat, c.antenna ? 'Leave empty to use the location tar1090 gives.' : 'Only needed if your tar1090 doesn\'t share its location.'),
+      field('Longitude', lon),
+      field('Lowest altitude (feet)', minAlt),
+      field('Highest altitude (feet)', maxAlt),
+      field('Music', selects.music),
+    ],
+    below: h('div', { style: { marginTop: '12px' } },
+      h('div', { class: 'grid-form' }, ...Object.values(switches).map((s) => h('label', { class: 'check' }, s.el, s.label))),
+      h('p', { class: 'hint', style: { marginTop: '10px' } }, 'Planes with an emergency code are always shown in red. What you see is about half a minute behind tar1090\'s own page, the time a live stream takes to reach the TV. The map styles ask a map service (USGS, or Esri outside the US) for the area around you.')),
+    body: () => ({
+      url: url.value, lat: lat.value, lon: lon.value, minAlt: minAlt.value, maxAlt: maxAlt.value,
+      ...Object.fromEntries(Object.entries(selects).map(([k, el]) => [k, el.value])),
+      ...Object.fromEntries(Object.entries(switches).map(([k, s]) => [k, s.el.checked])),
+    }),
+  };
 }
 
 /**

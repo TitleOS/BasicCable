@@ -34,6 +34,10 @@ const EARLY_FAIL_SECONDS = 15; // ffmpeg dying before producing this much video 
 // A copied (not re-encoded) video can only be cut at its keyframes. Most files have one every 10s or less; some
 // rips go 30s+ without one, and segments that long make players stall. Past this, the video gets re-encoded.
 const LONG_SEGMENT_SECONDS = 12;
+// How far ahead of the wall clock a live overlay (the plane radar's planes) is drawn: enough for a segment or
+// two of cushion, little enough that the planes are where they are.
+const OVERLAY_AHEAD_MS = 12000;
+const OVERLAY_CATCH_UP_MS = 5000;
 const LAG_WARN_SECONDS = 2; // this far behind real time, players are eating into their cushion: say so
 const LAG_LOG_MS = 60000; // and repeat it this often while it lasts
 const LAG_RATE_MS = 30000; // the production speed in those warnings is measured over about this long
@@ -551,7 +555,7 @@ export class ChannelRunner {
     while (!this.stopped && !this.skipRequested) {
       const left = (item.end - this.clock()) / 1000;
       if (left < 3) break;
-      const track = cont ? cont.track : pickTrack(u.music || 'classical', recent);
+      const track = cont ? cont.track : u.music === 'none' ? null : pickTrack(u.music || 'classical', recent);
       const offset = cont ? cont.offset : 0;
       let seconds = Math.min(left, track ? track.duration - offset : 300);
       let frame;
@@ -569,12 +573,15 @@ export class ChannelRunner {
       if (frame.refreshSeconds && seconds > frame.refreshSeconds + 20) seconds = frame.refreshSeconds;
       if (track && !cont) { recent.push(track.id); recentTracks.set(this.channelId, recent.slice(-15)); }
       cont = track && offset + seconds < track.duration - 1 ? { track, offset: offset + seconds } : null;
-      this.status.stream = { label: track ? trackLabel(track) : 'Music is still downloading', resolution: channel.resolution, codec: 'h264', height: frame.height };
-      if (!offset) log.info(`channel ${channel.number}: ${itemLabel(item)}: ${track ? trackLabel(track) : 'no music yet'} (${Math.round(track ? track.duration : seconds)}s)`);
+      this.status.stream = { label: track ? trackLabel(track) : u.music === 'none' ? 'No music' : 'No music ready yet', resolution: channel.resolution, codec: 'h264', height: frame.height };
+      if (!offset) log.info(`channel ${channel.number}: ${itemLabel(item)}: ${track ? trackLabel(track) : u.music === 'none' ? 'no music' : 'no music yet'} (${Math.round(track ? track.duration : seconds)}s)`);
       // Drawn here, so there's no slow read to guard against, and a long buffer would show old scores and weather.
       const target = this.leadTarget(null, USUAL_BUFFER_SECONDS);
       const burst = Math.max(4, Math.min(target, target - this.leadSeconds()));
-      const produced = await this.runFfmpeg(this.utilityArgs(frame, track ? trackPath(track) : null, seconds, burst, offset), { env: { TZ: store.getSettings().timezone } });
+      const produced = await this.runFfmpeg(this.utilityArgs(frame, track ? trackPath(track) : null, seconds, burst, offset), {
+        env: { TZ: store.getSettings().timezone },
+        feed: frame.overlay ? (stdin, info) => this.feedOverlay(stdin, frame.overlay, info) : null,
+      });
       fs.rm(frame.png, { force: true }, () => {});
       if (frame.ticker) fs.rm(frame.ticker.file, { force: true }, () => {});
       if (frame.pages) fs.rm(frame.pages.file, { force: true }, () => {});
@@ -589,6 +596,46 @@ export class ChannelRunner {
   }
 
   /**
+   * Pipe a live overlay into a running utility ffmpeg (the plane radar's planes): `overlay.fps` pictures a
+   * second, each drawn for the moment it will be on screen. Drawing is held back to stay at most
+   * OVERLAY_AHEAD_MS ahead of the wall clock, which is what keeps the picture live: ffmpeg can't get further
+   * ahead than its last picture. When drawing falls behind, the picture before is sent again to catch up.
+   */
+  async feedOverlay(stdin, overlay, { contentStart }) {
+    let closed = false;
+    const done = () => { closed = true; };
+    stdin.once('close', done);
+    stdin.once('error', done);
+    const origin = this.timeBase ?? Date.now() - contentStart * 1000;
+    let last = null;
+    for (let k = 0; !closed && !this.stopped; k++) {
+      const at = (this.timeBase ?? origin) + (contentStart + k / overlay.fps) * 1000;
+      while (!closed && !this.stopped && at - Date.now() > OVERLAY_AHEAD_MS) await sleep(Math.min(500, at - Date.now() - OVERLAY_AHEAD_MS));
+      if (closed || this.stopped) break;
+      let buf = last;
+      if (!last || at - Date.now() > OVERLAY_CATCH_UP_MS) {
+        try {
+          buf = last = await overlay.draw(at);
+        } catch (e) {
+          if (!last) {
+            log.warn(`channel ${this.channelId}: ${e.message}`);
+            stdin.end(); // the picture plays on without the overlay
+            return;
+          }
+        }
+      }
+      if (closed) break;
+      if (!stdin.write(buf)) {
+        await new Promise((resolve) => {
+          const go = () => { stdin.off('drain', go); stdin.off('close', go); resolve(); };
+          stdin.on('drain', go);
+          stdin.on('close', go);
+        });
+      }
+    }
+  }
+
+  /**
    * ffmpeg arguments for one utility track: the still picture, the music, and the live clock in the corner.
    * With `frame.ticker`, a strip of headlines scrolls through the bar: the strip is decoded once and a
    * window-wide crop of it moves across (overlaying the whole strip costs a core; cropping first costs
@@ -599,7 +646,11 @@ export class ChannelRunner {
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-readrate', '1'];
     if (this.capsBurst) args.push('-readrate_initial_burst', String(Math.round(burst)));
     // Only the picture is paced: pacing the music too would hold the tune-in burst back to real time.
-    args.push('-loop', '1', '-framerate', '25', '-i', frame.png);
+    // Under a live overlay little moves, so the picture is put together fewer times a second (each frame is
+    // then repeated up to 25): a good part of the work of blending the full frame 25 times saved.
+    const o = frame.overlay;
+    const b = o ? frame.beam : null;
+    args.push('-loop', '1', '-framerate', String(b ? b.fps : o ? 5 : 25), '-i', frame.png);
     if (audioFile) {
       if (audioOffset > 0) args.push('-ss', audioOffset.toFixed(2)); // the rest of a song begun in the last part
       args.push('-i', audioFile);
@@ -608,8 +659,17 @@ export class ChannelRunner {
     const p = frame.pages;
     if (t) args.push('-i', t.file);
     else if (p) args.push('-i', p.file);
+    else if (o) args.push('-f', 'image2pipe', '-c:v', 'bmp', '-framerate', String(o.fps), '-i', 'pipe:0');
+    if (b) args.push('-i', b.file);
     const vf = [];
-    if (t) {
+    if (o) {
+      // Pictures with transparency, piped in live (see feedOverlay); each stays up until the next arrives. The
+      // beam's loop goes under them, picking up its turn where the last song's left off.
+      const from = b ? Math.round((this.contentTotal % b.seconds) * b.fps) % (b.fps * b.seconds) : 0;
+      if (b) vf.push(`[3:v]loop=loop=-1:size=${b.fps * b.seconds}:start=0,trim=start_frame=${from},setpts=N/(${b.fps}*TB),scale=${b.width}:${b.height}:flags=bilinear,format=gray[lit];color=c=${b.color}:s=${b.width}x${b.height}:r=${b.fps},format=yuv420p[tint];[tint][lit]alphamerge[beam];[0:v][beam]overlay=x=0:y=0:format=yuv420[under]`);
+      else vf.push('[0:v]null[under]');
+      vf.push('[2:v]format=yuva420p[live];[under][live]overlay=x=0:y=0:eof_action=repeat:format=yuv420[pic]');
+    } else if (t) {
       const offset = Math.round(((Date.now() / 1000) * t.speed) % t.contentWidth);
       vf.push(`[2:v]loop=loop=-1:size=1:start=0,setpts=N/(25*TB),crop=w=${t.w}:h=${t.h}:x='mod(t*${t.speed}+${offset}\\,${t.contentWidth})':y=0[strip]`);
       vf.push(`[0:v][strip]overlay=x=${t.x}:y=${t.y}:shortest=1[pic]`);
@@ -631,13 +691,13 @@ export class ChannelRunner {
     }
     vf.push('format=yuv420p');
     args.push('-t', seconds.toFixed(2));
-    if (t || p) {
+    if (t || p || o) {
       // The first two entries are labelled graphs; the rest chain from [pic] to the output.
       const [crop, over, ...rest] = vf;
       args.push('-filter_complex', `${crop};${over};[pic]${rest.join(',')}[out]`, '-map', '[out]', '-map', '1:a:0');
     } else args.push('-map', '0:v:0', '-map', '1:a:0', '-vf', vf.join(','));
     if (audioFile && frame.audioGainDb) args.push('-af', `volume=${frame.audioGainDb}dB`);
-    args.push('-c:v', 'libx264', '-preset', 'ultrafast', ...(t || p ? [] : ['-tune', 'stillimage']), '-crf', '20', '-r', '25', '-g', '50', '-keyint_min', '50', '-sc_threshold', '0',
+    args.push('-c:v', 'libx264', '-preset', 'ultrafast', ...(t || p || o ? [] : ['-tune', 'stillimage']), '-crf', '20', '-r', '25', ...(o ? ['-g', '150', '-keyint_min', '150'] : ['-g', '50', '-keyint_min', '50']), '-sc_threshold', '0',
       '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', '-sn', '-dn');
     return args;
   }
@@ -747,7 +807,7 @@ export class ChannelRunner {
   }
 
   /** Runs one ffmpeg program into its own HLS playlist and folds its segments into the channel playlist. */
-  runFfmpeg(inputArgs, { vtt = false, maxSegment = 0, env = null, mode = '' } = {}) {
+  runFfmpeg(inputArgs, { vtt = false, maxSegment = 0, env = null, mode = '', feed = null } = {}) {
     const n = ++this.program;
     const spawnedAt = Date.now();
     // The trailing "_" matters: ffmpeg names WebVTT segments "<playlist name><index>.vtt", i.e. p3_0.vtt.
@@ -760,8 +820,13 @@ export class ChannelRunner {
       '-hls_segment_filename', path.join(this.dir, `p${n}_%05d.ts`), playlist];
     log.debug('ffmpeg', args.join(' '));
     return new Promise((resolve) => {
-      const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'], env: env ? { ...process.env, ...env } : process.env });
+      const contentStart = this.contentTotal;
+      const proc = spawn(config.ffmpeg, args, { stdio: [feed ? 'pipe' : 'ignore', 'ignore', 'pipe'], env: env ? { ...process.env, ...env } : process.env });
       this.proc = proc;
+      if (feed) {
+        proc.stdin.on('error', () => {}); // ffmpeg finishing (or killed) closes the pipe under the writer
+        feed(proc.stdin, { contentStart }).catch((e) => log.warn(`channel ${this.channelId}: ${e.message}`));
+      }
       let stderr = '';
       let seen = 0;
       let seconds = 0;

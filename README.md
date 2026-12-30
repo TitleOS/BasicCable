@@ -26,6 +26,7 @@ Each channel has a guide that runs on the real clock. Open a channel in Stremio 
 - **Commercial breaks**: upload your own old commercials, bumpers and promos into bundles ("2000s Kids", "Adult Swim Bumps") and play 1–3 of them between programs. See [Commercials](#commercials).
 - **"Up next" box**: optionally, during a program's last minute, a box in the corner shows the next two programs. See [Up next box](#up-next-box).
 - **Weather, news and sports channels**: generated channels with the forecast for your zip code over classical music; the latest headlines from AP, NPR, PBS and your own RSS feeds scrolling over Bing's picture of the day, with jazz; and scorecards for your state's pro and college teams, with LIVE scores and the over-the-air channel carrying each game. See [Utility channels](#utility-channels).
+- **Plane radar channel**: the planes and helicopters around you, live from your own ADS-B receiver (tar1090), on a satellite map, a dark street map or a modern radar screen, with electronic music. See [Plane radar](#plane-radar).
 - **Carries on after a restart**: a channel that was playing when the container restarted resumes with the same stream, without asking the addons again. See [Restarts](#restarts).
 - **Streams picked in advance**: about 10 minutes before a program starts, its file is chosen and checked. Tuning in then only has to start the video. See [Fast tune-in](#fast-tune-in).
 - **Backup and restore**: export channels, pools, wildcards, slots and each show's progress to one JSON file and import it elsewhere. See [Backup and restore](#backup-and-restore).
@@ -279,6 +280,34 @@ Under **More sports**, tick UFC, PFL, PGA Tour and LPGA golf, ATP and WTA tennis
 
 Scores come from ESPN's public scoreboard data, which needs no account. The first time the channel is turned on, Basic Cable looks up every team's home state, a one-time job of a few thousand small requests that takes under a minute; the list is kept in `sports/teams.json` in the data volume and rebuilt monthly. A team whose schedule ESPN files under a different id than its team list (it happens in college hockey) is found by name on recent scoreboards. Schedules are refreshed every 15 minutes, and a game's score every minute while it's on; the picture is redrawn every three minutes, and every minute while a game is on. The women's pro hockey league (PWHL) isn't in ESPN's data, so the Minnesota Frost aren't listed. The music is the jazz set from the news channel, a little louder.
 
+### Plane radar
+
+This channel needs an ADS-B receiver with [tar1090](https://github.com/wiedehopf/tar1090) that Basic Cable can reach. Enter its address and save. The IP address alone is enough when tar1090 is at one of the usual ports and paths. Its location, if it shares one, becomes the middle of the picture; if it doesn't, enter your latitude and longitude. You can also enter coordinates to center the picture somewhere else.
+
+There are three styles, and **Change the style with each song** goes through them all:
+
+- **Satellite map** and **Street map (dark)**: the planes over a map, with a scale;
+- **Modern radar**: range rings, the airports with their runways, a turning beam, and a side panel with the nearest planes.
+
+What you can set:
+
+- the range, from 10 to 150 nautical miles;
+- what labels show: the model, the flag of the country where the plane is registered, or both, always with the registration number below, and under it nothing, the altitude, the altitude and speed, or the callsign too. The radar style writes altitudes as controllers' screens do: `123` is 12,300 feet;
+- trails: off, the last 2 minutes, or full (the radar style shows the last 5 minutes, fading out);
+- colors by altitude, from orange near the ground to purple at cruise;
+- which planes: hide those on the ground (the default) or outside an altitude range;
+- a mark on military planes, and a card with one plane's details, a different one every 15 seconds;
+- the marker at your location, and the turning beam;
+- the music: electronic, the news channel's jazz, the weather channel's classical, only your own files, or none.
+
+Planes that send an emergency code (7500, 7600 or 7700) are always shown in red and go first on the details card. The bar along the bottom counts the airplanes and the helicopters in the picture, next to the song and the time.
+
+Basic Cable asks tar1090 for positions while someone is watching, and moves the planes once a second. The picture is about half a minute behind tar1090's own page, the time a live stream takes to reach the TV. Models and registrations come from the database built into tar1090. When the receiver stops answering, the channel stays on and says so.
+
+The maps are from the US Geological Survey for places in the US, and from Esri elsewhere and where the USGS has no picture. The map service is asked for the area around you, once for each style and range; the finished maps are kept in `aircraft/` in the data volume. The radar style asks nobody. Airports and runways are from [OurAirports](https://ourairports.com/data/) (public domain) and the flags from [flag-icons](https://github.com/lipis/flag-icons) (MIT); `scripts/air-data.mjs` updates both.
+
+The electronic music is three CC0 albums by Loyalty Freak Music, about 90 minutes, downloaded once into `music/electronic/`; your own files go in `music/electronic/own/`. **Only my own files** plays what you put in `music/own/own/`. While someone is watching, the channel takes about one CPU core and 500 to 650 MB of memory at 1080p; the radar takes the most, less without its beam.
+
 ## Restarts
 
 Each running channel saves where it is every 15 seconds: the program, the position and the stream it picked. When the container restarts while people are watching, the channel resumes with that same stream at the live position, without asking the addons or checking the file again, so the picture is back in a few seconds. A channel nobody was watching doesn't resume. Saved positions older than six hours are ignored, since debrid links expire.
@@ -317,7 +346,7 @@ Size it for the number of channels you'll watch at once. If it fills up, the rea
 
 - A channel can use at most a quarter of the free space, so a long buffer needs a bigger `HLS_DIR`. With 2 GB, that's about 9 minutes of 1080p at 8 Mbps, but under 3 minutes of 4K at 25 Mbps. The Settings page shows what fits, and the log says when a program's buffer is cut to its share.
 - A new value applies from the next program, or when the channel is tuned in again.
-- The weather, news and sports channels buffer 2 minutes at most. They are drawn on the server, and a longer buffer would only make their scores and forecasts older.
+- The weather, news, sports and plane radar channels buffer 2 minutes at most. They are drawn on the server, and a longer buffer would only make their scores and forecasts older.
 
 ## Fast tune-in
 
@@ -416,7 +445,7 @@ Every change reports what each title matched, along with the closest alternative
 
 The Stremio stream list also has a **Start over** entry, which redirects to the debrid link for the current program, from the beginning. Use it if a player has trouble with the live HLS stream.
 
-A **Skip** entry follows it. It cuts the current program short and starts the next one in the guide right away, on that channel only. Everything after it moves up by the time that was left, in the same order; weekly time slots stay put. If the guide has a gap after the current program (before a time slot), the channel's usual rules pick what fills it instead. The channel's stream starts over at the next program's first frame, so it is on within a few seconds, like tuning in; anyone else watching the channel is reconnected. The entry names the program it skips. If that program has already ended by the time you pick it, for example because the channel page was left open, the entry just tunes in. Weather, news and sports channels have no Skip entry.
+A **Skip** entry follows it. It cuts the current program short and starts the next one in the guide right away, on that channel only. Everything after it moves up by the time that was left, in the same order; weekly time slots stay put. If the guide has a gap after the current program (before a time slot), the channel's usual rules pick what fills it instead. The channel's stream starts over at the next program's first frame, so it is on within a few seconds, like tuning in; anyone else watching the channel is reconnected. The entry names the program it skips. If that program has already ended by the time you pick it, for example because the channel page was left open, the entry just tunes in. Weather, news, sports and plane radar channels have no Skip entry.
 
 ## Known limitations
 

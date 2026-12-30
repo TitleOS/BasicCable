@@ -15,6 +15,11 @@ import { DEFAULT_SOURCES, MAX_FEEDS, checkFeed, feedUrl, activeSources, fetchHea
 import { newsCard, newsLayout, tickerStrip } from './newscard.js';
 import { STATES, EVENT_SPORTS, DEFAULT_OTA, parseOta, ensureTeamIndex, indexStatus, sportsCards, paginate, selectedTeams } from './sports.js';
 import { sportsPage, sportsLayout } from './sportscard.js';
+import { findTracker, trackerBase, trackerFor, refreshTracker, identify } from './air/tracker.js';
+import { stitchedMap, mapCredit } from './air/maps.js';
+import { beamLoop, BEAM } from './air/beam.js';
+import { drawSvg } from './air/draw.js';
+import * as air from './air/picture.js';
 
 const HOUR = 3600e3;
 const FORECAST_TTL = 15 * 60 * 1000;
@@ -40,9 +45,31 @@ export const UTILITY_KINDS = {
     defaults: { state: '', teams: null, extras: {}, ota: {}, music: 'jazz' },
     musicGainDb: -6,
   },
+  aircraft: {
+    name: 'Plane Radar',
+    channelName: 'Plane Radar',
+    description: 'The planes and helicopters around you, live from your own ADS-B receiver (tar1090), on a map or a radar screen, with calm electronic music.',
+    defaults: {
+      url: '', look: 'satellite', rotate: false, range: 50, label: 'both', detail: 'auto', trails: 'full', altitudeColors: true,
+      hideGround: true, minAlt: null, maxAlt: null, military: true, spotlight: true, hideHome: false, sweep: true, music: 'electronic',
+    },
+    musicGainDb: -6,
+  },
 };
 
 export const SPORTS_PAGE_SECONDS = 12;
+
+/** The plane radar's choices: key -> how the web page names it. */
+export const AIR_CHOICES = {
+  look: { satellite: 'Satellite map', street: 'Street map (dark)', radar: 'Modern radar' },
+  range: { 10: '10 nautical miles', 25: '25 nautical miles', 50: '50 nautical miles', 100: '100 nautical miles', 150: '150 nautical miles' },
+  label: { model: 'Model', flag: 'Country flag', both: 'Model and country flag' },
+  detail: { auto: 'Automatic', none: 'Nothing', altitude: 'Altitude', speed: 'Altitude and speed', full: 'Callsign, altitude and speed' },
+  trails: { off: 'Off', short: 'Last 2 minutes', full: 'Full' },
+  music: { electronic: 'Electronic', jazz: 'Big band jazz', classical: 'Classical', own: 'Only my own files', none: 'No music' },
+};
+const AIR_SWITCHES = ['rotate', 'altitudeColors', 'hideGround', 'military', 'spotlight', 'hideHome', 'sweep'];
+const AIR_LOOKS = Object.keys(AIR_CHOICES.look);
 
 export const utilityOf = (channel) => channel?.options?.utility || null;
 export const isUtilityItem = (item) => item?.type === 'utility';
@@ -124,6 +151,7 @@ export async function utilityConfig(kind, body, previous = null, notes = {}) {
     }
     if (!cfg.state) throw Object.assign(new Error('Pick a state'), { status: 400 });
   }
+  if (kind === 'aircraft') await aircraftConfig(cfg, body, notes);
   if (kind === 'weather') {
     if (body.days !== undefined) {
       const d = parseInt(body.days, 10);
@@ -156,6 +184,51 @@ export async function utilityConfig(kind, body, previous = null, notes = {}) {
   return cfg;
 }
 
+const bad = (message) => Object.assign(new Error(message), { status: 400 });
+
+/**
+ * The plane radar's settings. The tracker is looked for when its address is new; the picture is centred on the
+ * coordinates the user typed or, without any, on the antenna's location as the tracker gives it.
+ */
+async function aircraftConfig(cfg, body, notes) {
+  for (const [key, choices] of Object.entries(AIR_CHOICES)) {
+    if (body[key] === undefined) continue;
+    if (!Object.hasOwn(choices, String(body[key]))) throw bad(`${key} must be one of: ${Object.keys(choices).join(', ')}`);
+    cfg[key] = key === 'range' ? Number(body[key]) : String(body[key]);
+  }
+  for (const key of AIR_SWITCHES) if (body[key] !== undefined) cfg[key] = body[key] === true || body[key] === 'true' || body[key] === 1;
+  const number = (v, name, min, max) => {
+    if (v === null || String(v).trim() === '') return null;
+    const n = Number(String(v).trim());
+    if (!Number.isFinite(n) || n < min || n > max) throw bad(`${name} must be a number from ${min} to ${max}`);
+    return n;
+  };
+  if (body.minAlt !== undefined) cfg.minAlt = number(body.minAlt, 'Lowest altitude', 0, 100000);
+  if (body.maxAlt !== undefined) cfg.maxAlt = number(body.maxAlt, 'Highest altitude', 0, 100000);
+  if (cfg.minAlt != null && cfg.maxAlt != null && cfg.minAlt >= cfg.maxAlt) throw bad('The lowest altitude must be under the highest');
+  if (body.lat !== undefined || body.lon !== undefined) {
+    const lat = number(body.lat ?? '', 'Latitude', -85, 85);
+    const lon = number(body.lon ?? '', 'Longitude', -180, 180);
+    if ((lat === null) !== (lon === null)) throw bad('Enter both the latitude and the longitude, or neither');
+    cfg.place = lat === null ? null : { lat, lon };
+  }
+  if (body.url !== undefined) {
+    let typed;
+    try { typed = trackerBase(body.url); } catch (e) { throw bad(e.message); }
+    if (typed !== cfg.url && typed !== cfg.typed) {
+      try {
+        const found = await findTracker(body.url, { fetchImpl: notes.fetchImpl });
+        Object.assign(cfg, { url: found.url, typed, antenna: found.center, tracker: { version: found.version } });
+      } catch (e) { throw bad(e.message); }
+    } else if (!cfg.antenna && !cfg.place) {
+      cfg.antenna = (await findTracker(cfg.url, { fetchImpl: notes.fetchImpl }).catch(() => null))?.center || null; // it may share it by now
+    }
+  }
+  if (!cfg.url) throw bad('Enter the address of your tar1090 page');
+  cfg.center = cfg.place || cfg.antenna;
+  if (!cfg.center) throw bad('Your tar1090 doesn\'t share its location. Enter your latitude and longitude below, then save again.');
+}
+
 /** What the web UI shows: every utility kind with its channel (if enabled), settings and music status. */
 export function listUtilities() {
   return Object.entries(UTILITY_KINDS).map(([kind, def]) => {
@@ -165,13 +238,14 @@ export function listUtilities() {
       kind, name: def.name, description: def.description, enabled: !!channel,
       channel: channel ? { id: channel.id, number: channel.number, name: channel.name, enabled: !!channel.enabled, resolution: channel.resolution } : null,
       config: { ...cfg, resolved: cfg.resolved || null },
-      music: cfg.music ? setStatus(cfg.music) : null,
+      music: knownSet(cfg.music) ? setStatus(cfg.music) : null,
       sources: kind === 'news' ? sourceStatus(cfg) : undefined,
       defaultSources: kind === 'news' ? Object.fromEntries(Object.entries(DEFAULT_SOURCES).map(([k, d]) => [k, { name: d.name, url: d.url }])) : undefined,
       sports: kind === 'sports' ? {
         states: STATES, index: indexStatus(), defaultOta: DEFAULT_OTA,
         extras: Object.entries(EVENT_SPORTS).map(([k, d]) => ({ key: k, name: d.name })),
       } : undefined,
+      aircraft: kind === 'aircraft' ? { choices: Object.fromEntries(Object.entries(AIR_CHOICES).map(([k, c]) => [k, Object.entries(c)])) } : undefined,
     };
   });
 }
@@ -229,6 +303,10 @@ export function utilityText(u) {
       title: 'Scoreboard', subtitle: where,
       description: `Final scores and live games for ${where || 'your state'}'s teams${extras.length ? `, plus ${extras.join(', ')}` : ''}, with big band jazz.`,
     };
+  }
+  if (u?.kind === 'aircraft') {
+    const music = { electronic: ', with electronic music', jazz: ', with big band jazz', classical: ', with classical music' }[u.music] || '';
+    return { title: 'Live Plane Radar', subtitle: `Within ${u.range} nautical miles`, description: `The planes and helicopters nearby, live from your own ADS-B receiver${music}.` };
   }
   const def = UTILITY_KINDS[u?.kind];
   return { title: def?.name || u?.kind || 'Utility', subtitle: '', description: def?.description || '' };
@@ -326,6 +404,7 @@ export async function renderUtilityFrame(channel, { nowPlaying = '', dir, name =
       headlines: headlines.length,
     };
   }
+  if (u.kind === 'aircraft') return renderAircraft(channel, u, { nowPlaying, dir, name, width, height, svgFile, png });
   if (u.kind === 'sports') return renderSports(channel, u, { nowPlaying, dir, name, width, height, svgFile, png });
   throw new Error(`Unknown utility ${u.kind}`);
 }
@@ -370,6 +449,73 @@ async function renderSports(channel, u, { nowPlaying, dir, name, width, height, 
   return frame;
 }
 
+const airDir = () => path.join(config.dataDir, 'aircraft');
+const MAP_WAIT_MS = 8000;
+const airTurn = new Map(); // channel id -> how many songs it has drawn, for a new style with each
+const airScenes = new Map(); // channel id -> what its pictures remember (see createScene)
+
+/**
+ * The plane radar's picture for a song: everything that stays put (`png`), and `overlay`, which draws the planes
+ * for a given moment, once a second, for the playout to lay on top. The radar also gets its turning `beam`.
+ * A tracker that isn't answering, or a map that won't download, is shown as such; neither stops the channel.
+ */
+async function renderAircraft(channel, u, { nowPlaying, dir, name, width, height, svgFile, png }) {
+  const turn = airTurn.get(channel.id) || 0;
+  airTurn.set(channel.id, turn + 1);
+  const look = u.rotate ? AIR_LOOKS[(AIR_LOOKS.indexOf(u.look) + turn) % AIR_LOOKS.length] : u.look;
+  const radar = look === 'radar';
+  const view = air.makeView(look, u.center, u.range);
+  const tracker = trackerFor(channel.id, u.url);
+  const first = refreshTracker(tracker);
+  const out = ['-frames:v', '1', '-pix_fmt', 'bgr24', '-update', '1', png];
+  let beam = null;
+  if (radar) {
+    await drawSvg(air.radarStill({ width, height, view, nowPlaying, hideHome: u.hideHome }), svgFile, out, 'the radar');
+    if (u.sweep) {
+      try {
+        const k = width / air.W;
+        beam = { ...BEAM, file: await beamLoop(airDir()), width: Math.round((view.right * k) / 2) * 2, height: Math.round((air.BAR_Y * k) / 2) * 2 };
+      } catch (e) { log.warn(`channel ${channel.number}: ${e.message}`); }
+    }
+  } else {
+    let map = null;
+    try {
+      // A map service that hangs mustn't hold up a tune-in: the download goes on, and a later song gets the map.
+      let timer;
+      const late = new Promise((r, reject) => { timer = setTimeout(() => reject(new Error('the map is still downloading')), MAP_WAIT_MS); });
+      map = await Promise.race([stitchedMap(look, air.tileView(view), { dir: airDir() }), late]).finally(() => clearTimeout(timer));
+    } catch (e) { log.warn(`channel ${channel.number}: ${e.message}; showing the planes without it`); }
+    const still = air.mapStill({ width, height, view, nowPlaying, credit: map ? mapCredit(look, u.center) : '', hideHome: u.hideHome });
+    const under = map ? ['-i', map] : ['-f', 'lavfi', '-i', `color=c=0x0b1220:s=${width}x${height}`];
+    await drawSvg(still, svgFile, ['-filter_complex', `[0]scale=${width}:${height}[bg];[bg][1]overlay=0:0`, ...out], 'the map', under);
+  }
+  // A tune-in starts with the planes and what they are, if the tracker is quick about it.
+  const known = Promise.resolve(first).then(() => { for (const p of tracker.planes.values()) identify(tracker, p); return tracker.registry.settled(); });
+  await Promise.race([known, new Promise((r) => setTimeout(r, 2000))]);
+  if (!airScenes.has(channel.id)) airScenes.set(channel.id, air.createScene());
+  const scene = airScenes.get(channel.id);
+  const planesFile = path.join(dir, `${name}-planes.svg`);
+  const draw = async (at) => {
+    refreshTracker(tracker);
+    const bmp = ['-frames:v', '1', '-pix_fmt', 'bgra', '-f', 'image2pipe', '-c:v', 'bmp', 'pipe:1'];
+    const planes = [...tracker.planes.values()].map((p) => ({ ...p, ...identify(tracker, p) }));
+    const paint = (list) => drawSvg(air.planesPicture(list, { width, height, view, cfg: u, scene, at, error: tracker.error }).svg, planesFile, bmp, 'the planes');
+    try {
+      return await paint(planes);
+    } catch (e) {
+      // Something a plane sent upset the drawing: better a moment without planes than no channel.
+      log.warn(`channel ${channel.number}: ${e.message}`);
+      return paint([]);
+    }
+  };
+  const k = width / air.W;
+  const c = air.CLOCK_BOX;
+  return {
+    png, width, height, clockBox: { x: Math.round(c.x * k), y: Math.round(c.y * k), w: Math.round(c.w * k), h: Math.round(c.h * k) },
+    audioGainDb: UTILITY_KINDS.aircraft.musicGainDb, overlay: { fps: 1, draw }, beam,
+  };
+}
+
 const pictureTurn = new Map(); // channel id -> index into Bing's list, so each track gets the next picture
 
 /** The next Bing picture for a channel, or null when none is available (the card paints its own background). */
@@ -388,6 +534,12 @@ export function warmUtility(channel) {
   if (u?.music && knownSet(u.music)) ensureSet(u.music);
   if (u?.kind === 'news') bingImages().catch(() => {});
   if (u?.kind === 'sports') ensureTeamIndex().catch(() => {});
+  if (u?.kind === 'aircraft' && u.center) {
+    for (const look of u.rotate ? AIR_LOOKS : [u.look]) {
+      if (look === 'radar') beamLoop(airDir()).catch(() => {});
+      else stitchedMap(look, air.tileView(air.makeView(look, u.center, u.range)), { dir: airDir() }).catch((e) => log.warn(`plane radar: ${e.message}`));
+    }
+  }
 }
 
 export const _test = { HOUR };
