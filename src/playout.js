@@ -34,6 +34,10 @@ const EARLY_FAIL_SECONDS = 15; // ffmpeg dying before producing this much video 
 // A copied (not re-encoded) video can only be cut at its keyframes. Most files have one every 10s or less; some
 // rips go 30s+ without one, and segments that long make players stall. Past this, the video gets re-encoded.
 const LONG_SEGMENT_SECONDS = 12;
+// So copied video is cut at nearly every keyframe. Aiming for SEGMENT_SECONDS passes over a keyframe that comes just
+// short of it, and with the next one 10s on (x264's usual most) that made a segment long enough to re-encode for.
+const COPY_SEGMENT_SECONDS = 2;
+const FIRST_SEGMENTS_MS = 1500; // a short first segment waits this long at most for the next ones
 // How far ahead of the wall clock a live overlay (the plane radar's planes) is drawn: enough for a segment or
 // two of cushion, little enough that the planes are where they are.
 const OVERLAY_AHEAD_MS = 12000;
@@ -816,7 +820,7 @@ export class ChannelRunner {
     // With maxSegment, ffmpeg also reports its progress, so a segment that stays open too long can be told
     // apart from a hung source (ffmpeg keeps the open segment in memory, so its file doesn't grow).
     const args = [...(maxSegment ? ['-progress', 'pipe:2', '-stats_period', '1'] : []), ...inputArgs, '-output_ts_offset', this.contentTotal.toFixed(3),
-      '-f', 'hls', '-hls_time', String(SEGMENT_SECONDS), '-hls_list_size', '0', '-hls_segment_type', 'mpegts',
+      '-f', 'hls', '-hls_time', String(maxSegment ? COPY_SEGMENT_SECONDS : SEGMENT_SECONDS), '-hls_list_size', '0', '-hls_segment_type', 'mpegts',
       '-hls_segment_filename', path.join(this.dir, `p${n}_%05d.ts`), playlist];
     log.debug('ffmpeg', args.join(' '));
     return new Promise((resolve) => {
@@ -984,12 +988,19 @@ export class ChannelRunner {
   /**
    * Wait until a player can start: the first segment. The tune-in burst writes the next ones within seconds,
    * well before a player asks for the playlist again; waiting for two cost a copied stream a whole segment
-   * (5 to 10 seconds) on every tune-in.
+   * (5 to 10 seconds) on every tune-in. Copied video can have segments too short to start on, though; the ones
+   * after it are only a moment away.
    */
   async waitReady(minSegments = 1, timeoutMs = 45000) {
     const until = Date.now() + timeoutMs;
     while (this.visibleCount() < minSegments && !this.stopped && Date.now() < until) {
       await Promise.race([new Promise((r) => this.waiters.push(r)), sleep(1000)]);
+    }
+    const settle = Math.min(until, Date.now() + FIRST_SEGMENTS_MS);
+    while (!this.stopped && Date.now() < settle) {
+      const last = this.segments[this.visibleCount() - 1];
+      if (!last || last.contentStart + last.duration >= SEGMENT_SECONDS) break;
+      await sleep(100);
     }
     return this.visibleCount() > 0;
   }
