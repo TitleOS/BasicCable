@@ -31,6 +31,23 @@ test('a copied video with keyframes too far apart stops at the long segment, whi
   assert.deepEqual(left.sort(), r.segments.map((s) => s.name).sort(), 'the long segment and anything after it were deleted');
 });
 
+test('a copied video with ordinary keyframes stays copied, also where one comes just before a cut was due', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
+  const { ChannelRunner } = await import('../src/playout.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-kf-'));
+  const src = path.join(dir, 'usual.mkv');
+  // Never more than 10s apart; 6s segments would pass over the one at 5.5s and run to 15.5s.
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25:duration=40',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '10000', '-sc_threshold', '0', '-force_key_frames', '0,5.5,15.5,25.5,35.5', src]);
+  const r = Object.create(ChannelRunner.prototype);
+  Object.assign(r, { channelId: 0, dir, segments: [], programs: new Map(), cancelled: new Set(), program: 0, nextSeq: 0,
+    contentTotal: 0, maxTarget: 6, visible: 0, timeBase: Date.now(), waiters: [], stopped: false });
+  r.pruneFiles = () => {};
+  const out = await r.runFfmpeg(['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', src, '-map', '0:v:0', '-c:v', 'copy'], { maxSegment: 12 });
+  assert.equal(out.longSegment, 0);
+  assert.ok(Math.abs(out.seconds - 40) < 0.5, `all of it (${out.seconds})`);
+  assert.ok(r.segments.every((s) => s.duration <= 10.5));
+});
+
 test('a run that delivers no video adds nothing to the playlist', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
   const { ChannelRunner } = await import('../src/playout.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-empty-'));
